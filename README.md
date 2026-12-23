@@ -84,8 +84,10 @@ From any language, run `bloodwork --json` or `bloodwork mutate --json` and read 
 From Blood, add the package and call it. [`src/api.blood`](src/api.blood) is the whole API:
 
 ```sh
-blood pkg add github:cesarh1094/bloodwork@v0.1.0
+blood pkg add github:cesarh1094/bloodwork@v0.1.0 --caps Fs,Process,Clock,Stdio,Scheduler
 ```
+
+`--caps` lets it read files and start Node. Blood packages may do neither unless you say so.
 
 ```
 if bloodwork.serve(std.os.args())? { return 0 }   // first line of your main
