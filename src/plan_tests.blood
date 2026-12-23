@@ -1,0 +1,54 @@
+namespace bloodwork.plan
+
+fn cover(id: u64, loading: bool) -> bloodwork.host.Cover {
+    bloodwork.host.Cover { id, hits: 1, loading, hooked: false, tests: [0] }
+}
+
+fn planned(mut t: std.Tape) -> (State, Set<u64>) {
+    let files: Vec<File> = []
+    let known: Set<u64> = Set.new()
+    for id in 0..12u64 { let _new = known.insert(id) }
+    for i in 0..t.uint_span(1, 5) {
+        let f = File.new("file$i")
+        f.load_us = t.uint_span(0, 1000)
+        f.run_us = t.uint_span(0, 1000)
+        for id in 0..12u64 { if t.bool() { f.covers.push(cover(id, t.bool())) } }
+        f.schedule([bloodwork.host.Time { index: 0, us: t.uint_span(0, 1000) }], known, false)
+        files.push(move f)
+    }
+    (State { files, waiting: [], busy: 0, caught: Set.new(), running: Map.new(), lines: [], restarts: 0 }, move known)
+}
+
+test "every mutant is tried in every file that reaches it unless it was caught, and the plan ends" (seed: u64) {
+    let t = std.tape.fresh_biased(seed)
+    let (s, _known) = planned(mut t)
+    let places: Vec<Option<u64>> = [.None, .None, .None]
+    let held: Vec<Option<(u64, Vec<u64>)>> = [.None, .None, .None]
+    let tried: Set<(u64, u64)> = Set.new()
+    let ended = false
+    for _turn in 0..5000u64 {
+        let w = t.pick(3)
+        if held[w] is .Some(job) {
+            for c in job.1 {
+                let id = s.files[job.0].covers[c].id
+                let _new = tried.insert((job.0, id))
+                if t.pick(4) == 0 { let _caught = s.caught.insert(id) }
+            }
+            s.release(job.0, job.1)
+            held[w] = .None
+            continue
+        }
+        let place = places[w]
+        let task = s.next(mut place)
+        places[w] = place
+        match task {
+            .Try { file, covers } => held[w] = .Some((file, covers.clone()))
+            .Done => { ended = true; break }
+            .Wait | .First(_) => {}
+        }
+    }
+    assert ended
+    for i in 0..s.files.len() {
+        for c in s.files[i].covers { assert s.caught.contains(c.id) || tried.contains((i, c.id)) }
+    }
+}

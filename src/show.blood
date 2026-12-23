@@ -1,0 +1,49 @@
+namespace bloodwork.show
+
+const WIDTH: u64 = 60
+
+fn seconds(ms: u64) -> str { "${ms / 1000}.${ms % 1000 / 100} s" }
+
+fn indented(text: str) -> str { text.replace("\n", "\n    ") }
+
+/// One line, short enough to read.
+fn brief(text: str) -> str {
+    let line = std.text.join([w.clone() for w in text.replace("\n", " ").split(" ") if !w.is_empty()], " ")
+    if line.len() <= WIDTH { return line }
+    let end = WIDTH
+    while !line.is_char_boundary(end) { end -= 1 }
+    "${line[0..end]}.."
+}
+
+/// A test report for people.
+pub fn tests(r: bloodwork.TestReport) -> str {
+    let out = std.bytes.Bytes.new()
+    for f in r.files {
+        for failure in f.failures { out.push_str("FAIL ${f.path}\n  ${failure.name}\n    ${indented(failure.message)}\n\n") }
+        if !f.retried.is_empty() { out.push_str("FLAKY ${f.path}\n  failed once, then passed in a new process: ${indented(f.retried)}\n\n") }
+    }
+    out.push_str("${r.passed} passed, ${r.failed} failed, ${r.skipped} skipped in ${r.files.len()} files, ${seconds(r.ms)}\n")
+    out.to_str() ?? ""
+}
+
+fn listed(r: bloodwork.MutationReport, wanted: bloodwork.Verdict, title: str, mut out: std.bytes.Bytes) {
+    let found = [m.clone() for m in r.mutants if m.verdict == wanted]
+    if found.is_empty() { return }
+    out.push_str("$title\n")
+    for m in found {
+        let text = if m.replacement.is_empty() { "nothing" } else { brief(m.replacement) }
+        out.push_str("  ${m.file}:${m.line}:${m.column}  ${brief(m.original)}  ->  $text\n")
+    }
+    out.push_str("\n")
+}
+
+/// A mutation report for people: only what needs a look.
+pub fn mutants(r: bloodwork.MutationReport) -> str {
+    let out = std.bytes.Bytes.new()
+    for s in r.skipped { out.push_str("SKIPPED ${s.path}\n    ${indented(s.why)}\n\n") }
+    listed(r, .Missed, "Missed: the tests still pass with this bug", mut out)
+    listed(r, .NotCovered, "Not covered: no test runs this code", mut out)
+    listed(r, .Undecided, "Undecided", mut out)
+    out.push_str("${r.score}% caught: ${r.caught} of ${r.mutants.len()} bugs. ${r.missed} missed, ${r.notCovered} not covered, ${r.undecided} undecided, ${seconds(r.ms)}\n")
+    out.to_str() ?? ""
+}

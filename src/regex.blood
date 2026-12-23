@@ -1,0 +1,111 @@
+namespace bloodwork.regex
+
+fn without(p: str, from: u64, to: u64, instead: str) -> str { "${p[0..from]}$instead${p[to..p.len()]}" }
+
+fn quantifier_end(p: str, at: u64) -> u64 {
+    if at >= p.len() { return at }
+    let end = at
+    match p.byte(at) {
+        '*' | '+' | '?' => end = at + 1
+        '{' => {
+            end = at + 1
+            while end < p.len() && ((p.byte(end) >= '0' && p.byte(end) <= '9') || p.byte(end) == ',') { end += 1 }
+            if end >= p.len() || p.byte(end) != '}' || end == at + 1 { return at }
+            end += 1
+        }
+        _ => return at
+    }
+    if end < p.len() && p.byte(end) == '?' { end + 1 } else { end }
+}
+
+/// `\d` to `\D` and back. Returns where the escape ends.
+fn escape(p: str, at: u64, unicode: bool, mut out: Vec<str>) -> u64 {
+    let c = p.byte(at + 1)
+    let end = at + 2
+    let braced = (c == 'p' || c == 'P' || c == 'u' || c == 'k') && end < p.len() && (p.byte(end) == '{' || (c == 'k' && p.byte(end) == '<'))
+    if braced {
+        while end < p.len() && p.byte(end) != '}' && p.byte(end) != '>' { end += 1 }
+        end += 1
+    }
+    let other = match c {
+        'd' => "D"
+        'D' => "d"
+        'w' => "W"
+        'W' => "w"
+        's' => "S"
+        'S' => "s"
+        'p' => if unicode { "P" } else { "" }
+        'P' => if unicode { "p" } else { "" }
+        _ => ""
+    }
+    if !other.is_empty() { out.push(without(p, at + 1, at + 2, other)) }
+    end
+}
+
+fn class(p: str, start: u64, unicode: bool, mut out: Vec<str>) -> u64 {
+    let negated = p.byte(start + 1) == '^'
+    out.push(if negated { without(p, start + 1, start + 2, "") } else { without(p, start + 1, start + 1, "^") })
+    let at = if negated { start + 2 } else { start + 1 }
+    while p.byte(at) != ']' { at = if p.byte(at) == '\\' { escape(p, at, unicode, mut out) } else { at + 1 } }
+    at + 1
+}
+
+fn group(p: str, start: u64, unicode: bool, mut out: Vec<str>) -> u64 {
+    let at = start + 1
+    if p.byte(at) == '?' {
+        at += 1
+        if p.byte(at) == '<' && (p.byte(at + 1) == '=' || p.byte(at + 1) == '!') { at += 1 }
+        match p.byte(at) {
+            '=' => out.push(without(p, at, at + 1, "!"))
+            '!' => out.push(without(p, at, at + 1, "="))
+            '<' => while p.byte(at) != '>' { at += 1 }
+            _ => {}
+        }
+        at += 1
+    }
+    choices(p, at, unicode, mut out) + 1
+}
+
+/// An anchor that is a whole choice takes its bar with it: `a|$` becomes `a`.
+fn without_anchor(p: str, start: u64, at: u64) -> str {
+    let end = at + 1
+    let last = end == p.len() || p.byte(end) == '|' || p.byte(end) == ')'
+    if at > start || !last { return without(p, at, end, "") }
+    if start > 0 && p.byte(start - 1) == '|' { return without(p, at - 1, end, "") }
+    without(p, at, if end < p.len() && p.byte(end) == '|' { end + 1 } else { end }, "")
+}
+
+/// One run of items. Dropped `^` and `$` come first, as in Stryker.
+fn run(p: str, start: u64, unicode: bool, mut out: Vec<str>) -> u64 {
+    let later: Vec<str> = []
+    let at = start
+    while at < p.len() && p.byte(at) != '|' && p.byte(at) != ')' {
+        let inside: Vec<str> = []
+        let c = p.byte(at)
+        let end = match c {
+            '\\' => escape(p, at, unicode, mut inside)
+            '[' => class(p, at, unicode, mut inside)
+            '(' => group(p, at, unicode, mut inside)
+            _ => at + 1
+        }
+        if c == '^' || c == '$' { out.push(without_anchor(p, start, at)) }
+        at = quantifier_end(p, end)
+        if at > end { later.push(without(p, end, at, "")) }
+        for change in inside { later.push(change.clone()) }
+    }
+    for change in later { out.push(change.clone()) }
+    at
+}
+
+fn choices(p: str, start: u64, unicode: bool, mut out: Vec<str>) -> u64 {
+    let at = run(p, start, unicode, mut out)
+    while at < p.len() && p.byte(at) == '|' { at = run(p, at + 1, unicode, mut out) }
+    at
+}
+
+/// Every small change to a pattern: a dropped anchor or quantifier, or a flipped class or lookaround.
+pub fn changes(p: str, flags: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let _end = choices(p, 0, flags.contains("u"), mut out)
+    out
+}

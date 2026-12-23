@@ -1,0 +1,103 @@
+namespace bloodwork
+
+/// Something the person running this can fix.
+pub struct Problem { pub message: str }
+
+/// What to run. Everything has a default.
+pub struct Options {
+    /// Test files or folders for `run`, source files or folders for `mutate`. None means all of them.
+    pub only: Vec<str> = []
+    pub settings: bloodwork.settings.Settings = bloodwork.settings.Settings {}
+    /// Prints how far a long run is.
+    pub progress: bool = false
+}
+
+@derive(std.Json)
+pub struct Failure {
+    pub name: str
+    pub message: str
+}
+
+@derive(std.Json)
+pub struct TestFile {
+    pub path: str
+    pub ms: u64
+    pub passed: u64
+    pub skipped: u64
+    pub failures: Vec<Failure>
+    /// Why the first try failed, when the file passed in a new process.
+    pub retried: str
+}
+
+@derive(std.Json)
+pub struct TestReport {
+    pub passed: u64
+    pub failed: u64
+    pub skipped: u64
+    pub ms: u64
+    pub files: Vec<TestFile>
+}
+
+/// `Caught` and `TimedOut` are good: a test noticed. `Missed` means the tests still pass with the bug in.
+@derive(std.Json, Copy, Eq)
+pub enum Verdict { Caught, TimedOut, Missed, NotCovered, Undecided }
+
+@derive(std.Json)
+pub struct Mutant {
+    pub id: str
+    pub file: str
+    pub line: u64
+    pub column: u64
+    pub rule: str
+    pub original: str
+    pub replacement: str
+    pub verdict: Verdict
+    /// The test that noticed.
+    pub r#test: str
+    pub testFile: str
+}
+
+@derive(std.Json)
+pub struct Skipped {
+    pub path: str
+    pub why: str
+}
+
+@derive(std.Json)
+pub struct MutationReport {
+    /// Caught, out of every 100 planted.
+    pub score: u64
+    pub caught: u64
+    pub missed: u64
+    pub notCovered: u64
+    pub undecided: u64
+    pub ms: u64
+    pub mutants: Vec<Mutant>
+    /// Test files that do not pass without a bug, and sources that could not be read.
+    pub skipped: Vec<Skipped>
+}
+
+/// Runs the tests.
+pub fn run(o: Options) -> TestReport needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, Problem } {
+    bloodwork.suite.all(o)?
+}
+
+/// Plants bugs one at a time and reports which ones the tests notice. Your files are never changed.
+pub fn mutate(o: Options) -> MutationReport needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, Problem } {
+    bloodwork.mutation.all(o)?
+}
+
+/// Turns TypeScript into CommonJS JavaScript.
+pub fn javascript(source: str) -> str fails { bloodwork.tokens.Refused, std.Malformed } { bloodwork.javascript.from_typescript(source, true)? }
+
+/// Call this first in your own `main`, and stop when it gives back true.
+/// While tests run, Node starts your program again to draw random values and to translate files it meets late.
+pub fn serve(args: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, Problem } {
+    match args.get(0) ?? "" {
+        "bloodwork:cases" => bloodwork.serving.cases(false)?
+        "bloodwork:smaller" => bloodwork.serving.cases(true)?
+        "bloodwork:js" => bloodwork.serving.translated(args.get(1)?)?
+        _ => return false
+    }
+    true
+}

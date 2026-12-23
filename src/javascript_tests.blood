@@ -1,0 +1,99 @@
+namespace bloodwork.javascript
+
+const PIECES: [str; 52] = [
+    "a", "b", "c", "0", "1.5", "'x'", "`y`", "/z/g", "<", ">", ":", ";", ",", "?", "?.", "??", "!", "=", "=>", "...",
+    "+", "*", "&&", "|", "@", "\n", "const", "let", "function", "class", "extends", "import", "export", "from", "default", "type", "interface", "enum", "namespace",
+    "return", "if", "else", "for", "of", "as", "new", "async", "await", "typeof", "abstract", ".", "is",
+]
+const PAIRS: [(str, str); 4] = [("(", ")"), ("[", "]"), ("{", "}"), ("`$${", "}`")]
+
+fn js(source: str) -> str fails { bloodwork.tokens.Refused, std.Malformed } { from_typescript(source, true)? }
+
+/// Words in any order, with every bracket closed.
+fn soup(mut t: std.Tape, depth: u64) -> str {
+    let out = ""
+    for _i in 0..t.uint_span(0, 8) {
+        if depth > 0 && t.pick(4) == 0 {
+            let (open, close) = PAIRS[t.pick(4)]
+            out = "$out$open ${soup(mut t, depth - 1)}$close "
+        } else {
+            out = "$out${PIECES[t.pick(PIECES.len())]} "
+        }
+    }
+    out
+}
+
+test "any text is translated or refused, and never stops the program" (seed: u64) {
+    let t = std.tape.fresh_biased(seed)
+    let source = soup(mut t, 4)
+    let lines = try {
+        let out = js(source)?
+        bloodwork.plant.line_starts(out).len()
+    } catch {
+        bloodwork.tokens.Refused { .. } => 0,
+        _ => ?
+    }
+    assert lines == 0 || lines == bloodwork.plant.line_starts(source).len()
+}
+
+test "types go, and lines stay where they were" {
+    let out = js("type A = {\n  b: string;\n};\nconst a = <A>(b: A[],\n  c?: number): A => b[0]!;\n")?
+    assert bloodwork.plant.line_starts(out).len() == 6
+    assert !out.contains("string") && !out.contains("number") && !out.contains("!")
+}
+
+test "an import only types use is dropped" {
+    let out = js("import { A, b } from 'c';\nimport D from 'd';\nconst x: A = b;\nlet y: D;")?
+    assert out.contains("require('c')") && !out.contains("require('d')")
+}
+
+test "an import is read again at each use" {
+    assert js("import { b } from 'c';\nb(1);")?.contains("(0, ")
+}
+
+test "jest.mock runs before the imports" {
+    let out = js("import { b } from 'c';\njest.mock('c', () => ({ b: 1 }));\nb;")?
+    assert (out.find("__lifted") ?? 1000) < (out.find("require('c')") ?? 0)
+}
+
+test "a long bracket after a question mark is no arrow" {
+    let long = std.text.join(["a.b(c, 1)" for _i in 0..200], " + ")
+    assert js("const x = y ? ($long) : (z, $long);")?.contains(long)
+}
+
+test "a decorator is refused with its place" {
+    let at = try {
+        let _js = js("const a = 1;\n@b()\nclass C {}")?
+        0
+    } catch {
+        bloodwork.tokens.Refused { at, .. } => at,
+        _ => ?
+    }
+    assert at == 13
+}
+
+test "enums become objects" {
+    let out = js("export enum A { B, C = 5, D, E = 'e' }")?
+    assert out.contains("'e'")
+}
+
+const SAMPLE: str = r"import a , { b , type C } from 'c' ; export * from 'd' ; export type E = { f : string } | ( ( g : number ) => void ) ;
+abstract class H < T extends C > extends a . I implements J { private k ? : T = 1 ; static async l < U > ( this : H , m : U ) : Promise < U > { return m as U ; } get n ( ) { return this . k ! ; } }
+export const o = async < V , > ( { p , q = 2 } : V , ... r : V [ ] ) : Promise < void > => { for ( const s of r ) { if ( s ?. t ( ) ) { continue ; } else throw new Error ( 'u' ) ; } } ;
+enum W { X = 1 , Y } namespace Z { export type v = 1 } let w = x ? ( y ) : ( z ) => z < 1 , aa : typeof import ( 'bb' ) ; switch ( w ) { case 1 : break ; default : } export default function ( ) { }"
+
+test "a broken file is translated or refused, and never stops the program" (seed: u64) {
+    let t = std.tape.fresh_biased(seed)
+    let words = [w.clone() for w in SAMPLE.split(" ")]
+    for _i in 0..t.uint_span(0, 4) {
+        let at = t.pick(words.len())
+        words[at] = if t.bool() { "" } else { PIECES[t.pick(PIECES.len())].clone() }
+    }
+    let source = std.text.join(words, " ")
+    try { let _js = js(source)? } catch {
+        bloodwork.tokens.Refused { at, .. } => { assert at <= source.len() }
+        _ => ?
+    }
+}
+
+test "the whole sample is translated" { assert js(SAMPLE)?.contains("static async l") }

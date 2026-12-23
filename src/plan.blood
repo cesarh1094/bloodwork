@@ -1,0 +1,178 @@
+namespace bloodwork.plan
+
+/// How a file must be loaded again so its tests still pass.
+@derive(Copy, Eq)
+pub enum Clean { Unchecked, App, Vendor, Process, Broken }
+
+/// Whether the tests of a loaded file can run twice.
+@derive(Copy, Eq)
+pub enum Reuse { InPlace, Reload }
+
+/// Mutants of one file to try together, as positions in `File.covers`.
+pub struct Job {
+    pub covers: Vec<u64>
+    pub us: u64
+}
+
+pub struct File {
+    pub path: str
+    pub covers: Vec<bloodwork.host.Cover>
+    pub jobs: Vec<Job>
+    pub load_us: u64
+    pub run_us: u64
+    pub clean: Clean
+    pub reuse: Reuse
+    pub workers: u64
+    pub opened: bool
+    pub broken: str
+}
+
+pub fn File.new(path: str) -> File {
+    File { path: path.clone(), covers: [], jobs: [], load_us: 0, run_us: 0, clean: .Unchecked, reuse: .InPlace, workers: 0, opened: false, broken: "" }
+}
+
+@derive(std.Json)
+pub struct Line {
+    pub id: str
+    pub testFile: str
+    pub status: str
+    pub killedBy: str
+    pub reason: str
+    pub grouped: u64
+    pub reload: bool
+    pub flaky: bool
+    pub ms: u64
+}
+
+pub struct State {
+    pub files: Vec<File>
+    pub waiting: Vec<u64>
+    pub busy: u64
+    pub caught: Set<u64>
+    pub running: Map<u64, u64>
+    pub lines: Vec<Line>
+    pub restarts: u64
+}
+
+pub enum Task {
+    First { file: u64 }
+    Try { file: u64, covers: Vec<u64> }
+    Wait
+    Done
+}
+
+fn sum(values: Vec<u64>) -> u64 { values.fold(0, { (a: u64, b: u64) -> u64 => a + b }) }
+
+/// Turns what a first run saw into jobs: one per mutant, and one group for the mutants that act while the file loads.
+pub fn File.schedule(mut f: File, times: Vec<bloodwork.host.Time>, known: Set<u64>, keep: bool) {
+    let cost: Map<u64, u64> = Map.new()
+    for t in times { cost.insert(t.index, t.us) }
+    let group: Vec<u64> = []
+    for i in 0..f.covers.len() {
+        let c = f.covers[i]
+        if !known.contains(c.id) { continue }
+        let reloads = c.loading || (keep && c.hooked)
+        if reloads {
+            group.push(i)
+        } else {
+            f.jobs.push(Job { covers: [i], us: sum([cost.get(t) ?? 0 for t in c.tests]) })
+        }
+    }
+    if !group.is_empty() { f.jobs.push(Job { covers: move group, us: 3 * (f.load_us + f.run_us) }) }
+}
+
+fn is_running(s: State, id: u64) -> bool { (s.running.get(id) ?? 0) > 0 }
+
+/// Drops mutants another file already caught.
+fn prune(mut s: State, file: u64) {
+    let kept: Vec<Job> = []
+    let jobs = std.mem.replace(mut s.files[file].jobs, [])
+    for job in move jobs {
+        let left = [i for i in job.covers if !s.caught.contains(s.files[file].covers[i].id)]
+        if !left.is_empty() { kept.push(Job { covers: left, us: job.us }) }
+    }
+    s.files[file].jobs = move kept
+}
+
+fn take(mut s: State, file: u64, shared: bool) -> Option<Task> {
+    prune(mut s, file)
+    let chosen: Option<u64> = .None
+    for i in 0..s.files[file].jobs.len() {
+        let job = s.files[file].jobs[i]
+        if shared || !job.covers.any({ c => is_running(s, s.files[file].covers[c].id) }) {
+            chosen = .Some(i)
+            break
+        }
+    }
+    let .Some(at) = chosen else { return .None }
+    let job = try { s.files[file].jobs.remove(at)? } catch { NotFound { .. } => return .None }
+    for c in job.covers {
+        let id = s.files[file].covers[c].id
+        s.running.insert(id, (s.running.get(id) ?? 0) + 1)
+    }
+    s.busy += 1
+    .Some(Task.Try { file, covers: job.covers.clone() })
+}
+
+fn pending(f: File) -> u64 { sum([j.us for j in f.jobs]) }
+
+fn join(mut s: State, file: u64, current: Option<u64>) {
+    if current is .Some(old) { s.files[old].workers -= 1 }
+    s.files[file].workers += 1
+    s.files[file].opened = true
+}
+
+/// What this worker should do next: first runs, then the file it has loaded, then the cheapest unopened file, then help with the largest one.
+pub fn State.next(mut s: State, mut current: Option<u64>) -> Task {
+    if !s.waiting.is_empty() {
+        let file = s.waiting.pop() ?? 0
+        join(mut s, file, current)
+        s.files[file].opened = false
+        current = .Some(file)
+        s.busy += 1
+        return .First(file)
+    }
+    if current is .Some(file) {
+        if s.files[file].opened || s.files[file].workers == 1 {
+            s.files[file].opened = true
+            if take(mut s, file, false) is .Some(task) { return task }
+        }
+    }
+    for shared in [false, true] {
+        let order: Vec<(u64, u64)> = []
+        for i in 0..s.files.len() {
+            let f = s.files[i]
+            if f.jobs.is_empty() { continue }
+            let left = pending(f)
+            let mine = current is .Some(file) && file == i
+            if mine {
+                order.push((0, i))
+            } else if !f.opened || f.workers == 0 {
+                order.push((left + f.load_us, i))
+            } else if left / (f.workers + 1) > f.load_us {
+                order.push((std.u64.MAX - left / (f.workers + 1), i))
+            }
+        }
+        order.sort_by_key({ o => o.0 })
+        for o in order {
+            if take(mut s, o.1, shared) is .Some(task) {
+                join(mut s, o.1, current)
+                current = .Some(o.1)
+                return task
+            }
+        }
+    }
+    if s.is_done() { return .Done }
+    .Wait
+}
+
+pub fn State.is_done(s: State) -> bool { s.waiting.is_empty() && s.busy == 0 && s.files.all({ f => f.jobs.is_empty() }) }
+
+/// Gives back a task's mutants.
+pub fn State.release(mut s: State, file: u64, covers: Vec<u64>) {
+    for c in covers {
+        let id = s.files[file].covers[c].id
+        s.running.insert(id, (s.running.get(id) ?? 1) - 1)
+    }
+    s.busy -= 1
+}

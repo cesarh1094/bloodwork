@@ -1,0 +1,2382 @@
+namespace bloodwork.helper
+
+/// Written by tools/embed.blood. Change helper/*.cjs, not this file.
+pub struct File {
+    pub name: str
+    pub text: str
+}
+
+pub fn files() -> Vec<File> {
+    [
+        File { name: "each.cjs", text: r####"const { format, inspect } = require('node:util');
+
+const PLACEHOLDER = /%[sdifjoOp]/;
+const valueAt = (row, path) =>
+  path.split('.').reduce((value, key) => value?.[key], row);
+
+/** `each` for a list of rows: one test per row, with the row in its title. */
+function titleOf(title, row, index) {
+  const plain = title.replace(/%%/g, '\0');
+  const isRecord =
+    !Array.isArray(row) && row !== null && typeof row === 'object';
+  if (isRecord && !PLACEHOLDER.test(plain) && !plain.includes('%#')) {
+    return plain
+      .replace(/\$#/g, index)
+      .replace(/\$([\w.]+)/g, (_, path) => {
+        const value = valueAt(row, path);
+        return typeof value === 'string' ? value : inspect(value, { depth: 1 });
+      })
+      .replace(/\0/g, '%');
+  }
+  let out = plain.replace('%#', index);
+  for (const value of Array.isArray(row) ? row : [row]) {
+    const [found] = PLACEHOLDER.exec(out) ?? [];
+    if (!found) {
+      break;
+    }
+    const text =
+      found === '%p' ? inspect(value, { depth: 1 }) : format(found, value);
+    out = out.replace(found, () => text.replace(/%/g, '\0'));
+  }
+  return out.replace(/\0/g, '%');
+}
+
+/** Rows written as a table in backticks: names first, then one value per name. */
+function fromTable([heading, ...rest], values) {
+  const names = heading.split('\n').find((line) => line.trim());
+  const keys = names.split('|').map((name) => name.trim());
+  if (!rest.length || values.length % keys.length) {
+    throw new Error('Each row of the table needs one value per name');
+  }
+  return Array.from({ length: values.length / keys.length }, (_, row) =>
+    Object.fromEntries(
+      keys.map((key, i) => [key, values[row * keys.length + i]])
+    )
+  );
+}
+
+module.exports = (register) => (given, ...values) => (title, run, timeout) => {
+  const rows = given.raw ? fromTable(given, values) : given;
+  const listed = rows.every(Array.isArray);
+  rows.forEach((row, index) => {
+    const args = listed ? row : [row];
+    register(
+      titleOf(title, row, index),
+      run.length > args.length
+        ? (done) => run(...args, done)
+        : () => run(...args),
+      timeout
+    );
+  });
+};
+"#### },
+        File { name: "expect.cjs", text: r####"const { inspect } = require('node:util');
+const strict = require('./strict.cjs');
+
+const { hasOwnProperty, propertyIsEnumerable, toString } = Object.prototype;
+const has = (object, key) => hasOwnProperty.call(object, key);
+const tag = (value) => toString.call(value);
+const isObject = (value) => value !== null && typeof value === 'object';
+const isText = (value) => tag(value) === '[object String]';
+const isLoose = (value) =>
+  Boolean(value) && typeof value.asymmetricMatch === 'function';
+
+function keysOf(object) {
+  const keys = Object.keys(object);
+  for (const symbol of Object.getOwnPropertySymbols(object)) {
+    if (propertyIsEnumerable.call(object, symbol)) {
+      keys.push(symbol);
+    }
+  }
+  return keys;
+}
+
+function sameParts(a, b, rules, seen, strictly) {
+  const optional = (value) =>
+    !strictly && (value === undefined || isLoose(value));
+  const keys = new Set(keysOf(a));
+  for (const key of keysOf(b)) {
+    if (!keys.has(key) && !optional(b[key])) {
+      return false;
+    }
+    keys.add(key);
+  }
+  for (const key of keys) {
+    if (!has(b, key) && !optional(a[key])) {
+      return false;
+    }
+    if (!same(a[key], b[key], rules, seen, strictly)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Equal as `toEqual` means it: a missing key counts as undefined. */
+function same(a, b, rules = [items], seen = [], strictly = false) {
+  const [looseA, looseB] = [isLoose(a), isLoose(b)];
+  if (looseA !== looseB) {
+    return looseA ? a.asymmetricMatch(b) : b.asymmetricMatch(a);
+  }
+  for (const rule of rules) {
+    const decided = rule(a, b, rules, seen);
+    if (decided !== undefined) {
+      return decided;
+    }
+  }
+  if (a instanceof Error && b instanceof Error) {
+    return a.message === b.message;
+  }
+  if (Object.is(a, b)) {
+    return true;
+  }
+  if (!isObject(a) || !isObject(b) || tag(a) !== tag(b)) {
+    return false;
+  }
+  switch (tag(a)) {
+    case '[object Boolean]':
+    case '[object String]':
+    case '[object Number]':
+      return Object.is(a.valueOf(), b.valueOf());
+    case '[object Date]':
+      return Number(a) === Number(b);
+    case '[object RegExp]':
+      return a.source === b.source && a.flags === b.flags;
+    default:
+  }
+  const met = seen.find(([left, right]) => left === a || right === b);
+  if (met) {
+    return met[0] === a && met[1] === b;
+  }
+  return sameParts(a, b, rules, [...seen, [a, b]], strictly);
+}
+
+/** Sets, maps and other iterables compare by what they yield. */
+function items(a, b, rules, seen) {
+  const iterable = (value) =>
+    isObject(value) && !Array.isArray(value) && Symbol.iterator in value;
+  if (!iterable(a) || !iterable(b)) {
+    return undefined;
+  }
+  if (a.constructor !== b.constructor) {
+    return false;
+  }
+  const met = seen.find(([left]) => left === a);
+  if (met) {
+    return met[1] === b;
+  }
+  const inner = [...seen, [a, b]];
+  const later = [...rules.filter((rule) => rule !== items), items];
+  const equal = (x, y) => same(x, y, later, inner);
+  if (a.size !== undefined) {
+    if (a.size !== b.size) {
+      return false;
+    }
+    if (a instanceof Set) {
+      return [...a].every((x) => b.has(x) || [...b].some((y) => equal(x, y)));
+    }
+    if (a instanceof Map) {
+      return [...a].every(
+        ([key, value]) =>
+          (b.has(key) && equal(value, b.get(key))) ||
+          [...b].some(([k, v]) => equal(key, k) && equal(value, v))
+      );
+    }
+  }
+  const [listA, listB] = [[...a], [...b]];
+  return (
+    listA.length === listB.length &&
+    listA.every((value, i) => equal(value, listB[i])) &&
+    same(Object.entries(a), Object.entries(b))
+  );
+}
+
+const inherits = (object, key) =>
+  isObject(object) &&
+  (has(object, key) || inherits(Object.getPrototypeOf(object), key));
+
+/** For `toMatchObject`: only the expected keys count, at every level. */
+function subset(object, wanted, _rules, seen) {
+  const plain =
+    isObject(wanted) &&
+    !(wanted instanceof Error) &&
+    !Array.isArray(wanted) &&
+    !(wanted instanceof Date);
+  if (!plain) {
+    return undefined;
+  }
+  if (seen.some(([, right]) => right === wanted)) {
+    return same(object, wanted, [items], seen);
+  }
+  const inner = [...seen, [object, wanted]];
+  return keysOf(wanted).every(
+    (key) =>
+      object !== null &&
+      object !== undefined &&
+      inherits(Object(object), key) &&
+      same(object[key], wanted[key], [items, subset], inner)
+  );
+}
+
+/** For `toStrictEqual`: the same classes, and no holes where the other list has values. */
+const missing = (value) => value === null || value === undefined;
+const types = (a, b) =>
+  missing(a) || missing(b) || a.constructor === b.constructor
+    ? undefined
+    : false;
+const holes = (a, b) =>
+  Array.isArray(a) &&
+  Array.isArray(b) &&
+  Object.keys(a).join() !== Object.keys(b).join()
+    ? false
+    : undefined;
+
+function near(a, b, digits = 2) {
+  return a === b || Math.abs(a - b) < 10 ** -digits / 2;
+}
+
+const loose = (label, check) => (sample) => ({
+  asymmetricMatch: (value) => check(value, sample),
+  [inspect.custom]: () => `${label}(${inspect(sample)})`
+});
+const KINDS = new Map([
+  [String, 'string'],
+  [Number, 'number'],
+  [Function, 'function'],
+  [Boolean, 'boolean'],
+  [BigInt, 'bigint'],
+  [Symbol, 'symbol'],
+  [Object, 'object']
+]);
+const matching = {
+  any: loose('Any', (value, kind) =>
+    KINDS.has(kind)
+      ? // eslint-disable-next-line valid-typeof
+        typeof value === KINDS.get(kind) ||
+        (kind !== Object && value instanceof kind)
+      : value instanceof kind
+  ),
+  anything: loose('Anything', (value) => value !== null && value !== undefined),
+  objectContaining: loose('ObjectContaining', (value, sample) =>
+    keysOf(sample).every(
+      (key) => inherits(Object(value), key) && same(sample[key], value[key], [])
+    )
+  ),
+  arrayContaining: loose(
+    'ArrayContaining',
+    (value, sample) =>
+      !sample.length ||
+      (Array.isArray(value) &&
+        sample.every((item) => value.some((other) => same(item, other, []))))
+  ),
+  stringContaining: loose(
+    'StringContaining',
+    (value, sample) => isText(value) && value.includes(sample)
+  ),
+  stringMatching: loose(
+    'StringMatching',
+    (value, sample) => isText(value) && new RegExp(sample).test(value)
+  ),
+  closeTo: (wanted, digits) =>
+    loose(
+      'CloseTo',
+      (value) => typeof value === 'number' && near(value, wanted, digits)
+    )(wanted)
+};
+const inverted = Object.fromEntries(
+  [
+    'objectContaining',
+    'arrayContaining',
+    'stringContaining',
+    'stringMatching',
+    'closeTo'
+  ].map((name) => [
+    name,
+    (...args) => {
+      const { asymmetricMatch } = matching[name](...args);
+      return loose(`not.${name}`, (value) => !asymmetricMatch(value))(args[0]);
+    }
+  ])
+);
+
+function misuse(message) {
+  const error = new Error(message);
+  error.misuse = true;
+  return error;
+}
+const need = (ok, message) => {
+  if (!ok) {
+    throw misuse(message);
+  }
+};
+const callsOf = (mock) => {
+  need(mock?._isMockFunction, 'This needs a mock function');
+  return mock.mock.calls;
+};
+const ordered = (check) => (value, limit) => {
+  for (const side of [value, limit]) {
+    need(['number', 'bigint'].includes(typeof side), 'This needs a number');
+  }
+  return check(value, limit);
+};
+
+function throws(value, wanted, viaPromise) {
+  let caught = viaPromise ? { value } : undefined;
+  if (!viaPromise) {
+    need(typeof value === 'function', 'This needs a function');
+    try {
+      value();
+    } catch (error) {
+      caught = { value: error };
+    }
+  }
+  if (wanted === undefined || !caught) {
+    return Boolean(caught);
+  }
+  const message = caught.value?.message ?? String(caught.value);
+  if (typeof wanted === 'function') {
+    return caught.value instanceof wanted;
+  }
+  if (typeof wanted === 'string') {
+    return message.includes(wanted);
+  }
+  if (wanted instanceof RegExp) {
+    return wanted.test(message);
+  }
+  return isLoose(wanted)
+    ? wanted.asymmetricMatch(caught.value)
+    : message === wanted.message;
+}
+
+function property(value, path, wanted) {
+  need(value !== null && value !== undefined, 'This needs an object');
+  const keys = Array.isArray(path)
+    ? path
+    : path.split(/[.[\]]+/).filter(Boolean);
+  let holder = value;
+  for (const key of keys.slice(0, -1)) {
+    holder = holder?.[key];
+  }
+  const last = keys.at(-1);
+  const found =
+    holder !== null &&
+    holder !== undefined &&
+    (holder[last] !== undefined || inherits(Object(holder), last));
+  return found && (!wanted.length || same(holder[last], wanted[0]));
+}
+
+const returnsOf = (mock) => {
+  callsOf(mock);
+  return mock.mock.results
+    .filter(({ type }) => type === 'return')
+    .map(({ value }) => value);
+};
+
+const matchers = {
+  toBe: (a, b) => Object.is(a, b),
+  toEqual: (a, b) => same(a, b),
+  toStrictEqual: (a, b) => same(a, b, [items, types, holes], [], true),
+  toMatchObject: (a, b) => {
+    need(isObject(a) && isObject(b), 'toMatchObject needs two objects');
+    return same(a, b, [items, subset]);
+  },
+  toBeNull: (a) => a === null,
+  toBeUndefined: (a) => a === undefined,
+  toBeDefined: (a) => a !== undefined,
+  toBeTruthy: (a) => Boolean(a),
+  toBeFalsy: (a) => !a,
+  toBeNaN: (a) => Number.isNaN(a),
+  toBeInstanceOf: (a, type) => {
+    need(typeof type === 'function', 'toBeInstanceOf needs a class');
+    return a instanceof type;
+  },
+  toBeGreaterThan: ordered((a, b) => a > b),
+  toBeGreaterThanOrEqual: ordered((a, b) => a >= b),
+  toBeLessThan: ordered((a, b) => a < b),
+  toBeLessThanOrEqual: ordered((a, b) => a <= b),
+  toBeCloseTo: (a, b, digits) => {
+    need(
+      typeof a === 'number' && typeof b === 'number',
+      'This needs a number'
+    );
+    return near(a, b, digits);
+  },
+  toContain: (a, b) => {
+    need(a !== null && a !== undefined, 'toContain needs a list');
+    if (typeof a === 'string') {
+      need(typeof b === 'string', 'toContain needs text to look for');
+      return a.includes(b);
+    }
+    return Array.from(a).indexOf(b) !== -1;
+  },
+  toContainEqual: (a, b) => {
+    need(a !== null && a !== undefined, 'toContainEqual needs a list');
+    return Array.from(a).some((item) => same(item, b));
+  },
+  toHaveLength: (a, length) => {
+    need(typeof a?.length === 'number', 'toHaveLength needs a length');
+    return a.length === length;
+  },
+  toHaveProperty: (a, path, ...wanted) => property(a, path, wanted),
+  toMatch: (a, b) => {
+    need(typeof a === 'string', 'toMatch needs text');
+    return typeof b === 'string' ? a.includes(b) : new RegExp(b).test(a);
+  },
+  toHaveBeenCalled: (a) => callsOf(a).length > 0,
+  toHaveBeenCalledTimes: (a, times) => callsOf(a).length === times,
+  toHaveBeenCalledWith: (a, ...args) =>
+    callsOf(a).some((call) => same(args, call)),
+  toHaveBeenLastCalledWith: (a, ...args) =>
+    callsOf(a).length > 0 && same(args, callsOf(a).at(-1)),
+  toHaveBeenNthCalledWith: (a, nth, ...args) =>
+    callsOf(a).length >= nth && same(args, callsOf(a)[nth - 1]),
+  toHaveReturned: (a) => returnsOf(a).length > 0,
+  toHaveReturnedTimes: (a, times) => returnsOf(a).length === times,
+  toHaveReturnedWith: (a, wanted) =>
+    returnsOf(a).some((value) => same(value, wanted)),
+  toHaveLastReturnedWith: (a, wanted) => {
+    callsOf(a);
+    const last = a.mock.results.at(-1);
+    return last?.type === 'return' && same(last.value, wanted);
+  },
+  toHaveNthReturnedWith: (a, nth, wanted) => {
+    callsOf(a);
+    const result = a.mock.results[nth - 1];
+    return result?.type === 'return' && same(result.value, wanted);
+  }
+};
+Object.assign(matchers, {
+  toBeCalled: matchers.toHaveBeenCalled,
+  toBeCalledTimes: matchers.toHaveBeenCalledTimes,
+  toBeCalledWith: matchers.toHaveBeenCalledWith,
+  lastCalledWith: matchers.toHaveBeenLastCalledWith,
+  nthCalledWith: matchers.toHaveBeenNthCalledWith,
+  toReturn: matchers.toHaveReturned,
+  toReturnTimes: matchers.toHaveReturnedTimes,
+  toReturnWith: matchers.toHaveReturnedWith,
+  lastReturnedWith: matchers.toHaveLastReturnedWith,
+  nthReturnedWith: matchers.toHaveNthReturnedWith
+});
+
+const show = (value) =>
+  inspect(value?._isMockFunction ? value.mock.calls : value, { depth: 4 });
+
+function report(name, not, value, args) {
+  const error = new Error(
+    `expected ${not ? 'not ' : ''}${name}(${args
+      .map(show)
+      .join(', ')})\nreceived ${show(value)}`
+  );
+  error.matcherResult = { pass: not };
+  return error;
+}
+
+/** How many checks ran in this test, for `expect.assertions`. */
+const tally = { count: 0, wanted: undefined };
+
+function check(name, not, value, args, viaPromise) {
+  tally.count += 1;
+  const pass =
+    name === 'toThrow' || name === 'toThrowError'
+      ? throws(value, args[0], viaPromise)
+      : matchers[name](value, ...args);
+  if (pass === not) {
+    throw report(name, not, value, args);
+  }
+}
+
+const NAMES = [...Object.keys(matchers), 'toThrow', 'toThrowError'];
+const unknown = strict('expect().');
+
+/** Matchers a project adds with `expect.extend`. */
+const added = {};
+function addedCheck(name, not, value, args, promise) {
+  tally.count += 1;
+  const self = {
+    isNot: not,
+    promise,
+    equals: (a, b) => same(a, b),
+    utils: { printExpected: show, printReceived: show, stringify: show }
+  };
+  const judge = ({ pass, message }) => {
+    if (Boolean(pass) === not) {
+      throw new Error(message?.() ?? `${name} failed`);
+    }
+  };
+  const result = added[name].call(self, value, ...args);
+  return typeof result?.then === 'function' ? result.then(judge) : judge(result);
+}
+function extend(more) {
+  Object.assign(added, more);
+  for (const name of Object.keys(more)) {
+    expect[name] = (...args) =>
+      loose(name, (value) => {
+        const self = { isNot: false, equals: (a, b) => same(a, b) };
+        return Boolean(added[name].call(self, value, ...args).pass);
+      })(args[0]);
+  }
+}
+
+function finishTally() {
+  const { count, wanted } = tally;
+  Object.assign(tally, { count: 0, wanted: undefined });
+  const right =
+    wanted === undefined || (wanted === 'some' ? count > 0 : count === wanted);
+  if (!right) {
+    throw new Error(`Expected ${wanted} checks, but ${count} ran`);
+  }
+}
+
+function assertions(value, not) {
+  const all = Object.create(unknown);
+  for (const name of Object.keys(added)) {
+    all[name] = (...args) => addedCheck(name, not, value, args, '');
+  }
+  for (const name of NAMES) {
+    all[name] = (...args) => check(name, not, value, args, false);
+  }
+  return all;
+}
+
+function promised(value, not, settle) {
+  const all = Object.create(unknown);
+  for (const name of Object.keys(added)) {
+    all[name] = async (...args) =>
+      addedCheck(name, not, await settle(value), args, settle.name);
+  }
+  for (const name of NAMES) {
+    all[name] = async (...args) =>
+      check(name, not, await settle(value), args, true);
+  }
+  return all;
+}
+
+const resolved = (value) => {
+  need(typeof value?.then === 'function', 'resolves needs a promise');
+  return value;
+};
+const rejected = (value) => {
+  const promise = typeof value === 'function' ? value() : value;
+  need(typeof promise?.then === 'function', 'rejects needs a promise');
+  return promise.then(
+    (result) => {
+      throw new Error(`Promise resolved to ${show(result)} and did not reject`);
+    },
+    (reason) => reason
+  );
+};
+
+function expect(value) {
+  const all = assertions(value, false);
+  const lazy = (name, make) =>
+    Object.defineProperty(all, name, { configurable: true, get: make });
+  lazy('not', () => assertions(value, true));
+  for (const [name, settle] of [
+    ['resolves', resolved],
+    ['rejects', rejected]
+  ]) {
+    lazy(name, () =>
+      Object.assign(promised(value, false, settle), {
+        not: promised(value, true, settle)
+      })
+    );
+  }
+  return all;
+}
+
+module.exports = {
+  expect: Object.assign(
+    Object.setPrototypeOf(expect, strict('expect.')),
+    matching,
+    {
+      anything: () => matching.anything(),
+      not: inverted,
+      extend,
+      assertions: (count) => {
+        tally.wanted = count;
+      },
+      hasAssertions: () => {
+        tally.wanted = 'some';
+      }
+    }
+  ),
+  finishTally,
+  same
+};
+"#### },
+        File { name: "host.cjs", text: r####"require('./interop.cjs');
+const { Console } = require('node:console');
+const fs = require('node:fs');
+const { createInterface } = require('node:readline');
+const { Writable } = require('node:stream');
+const createLoader = require('./load.cjs');
+const createModules = require('./modules.cjs');
+const guardNetwork = require('./network.cjs');
+const createProperties = require('./properties.cjs');
+const suites = require('./suite.cjs');
+
+const { now, fullName } = suites;
+const HOOK = 'hook';
+const CLOSE_MS = 5000;
+const root = process.cwd();
+const { settings, details, ...built } = JSON.parse(
+  fs.readFileSync(process.argv[2], 'utf8')
+);
+const realSetTimeout = setTimeout;
+
+guardNetwork(settings.network);
+
+const silent = new Writable({ write: (_chunk, _encoding, done) => done() });
+globalThis.console = new Console(silent, silent);
+process.stdout.write = (...args) => {
+  args.find((arg) => typeof arg === 'function')?.();
+  return true;
+};
+
+const { exit } = process;
+process.exit = (code) => {
+  throw new Error(`A test called process.exit(${code ?? ''})`);
+};
+
+function send(message) {
+  const bytes = Buffer.from(`\n@${JSON.stringify(message)}\n`);
+  for (let sent = 0; sent < bytes.length; ) {
+    try {
+      sent += fs.writeSync(1, bytes, sent);
+    } catch (error) {
+      if (error.code !== 'EAGAIN') {
+        throw error;
+      }
+    }
+  }
+}
+
+const planted = {
+  on: new Set(),
+  reached: new Set(),
+  hits: 0,
+  limit: Infinity,
+  test: undefined,
+  loading: new Map(),
+  byTest: new Map()
+};
+const count = (hits, id) => hits.set(id, (hits.get(id) ?? 0) + 1);
+globalThis.__act = (id) => {
+  if (!planted.on.has(id)) {
+    return false;
+  }
+  planted.reached.add(id);
+  planted.hits += 1;
+  if (planted.hits > planted.limit) {
+    throw new Error('This bug ran too often');
+  }
+  return true;
+};
+globalThis.__cov = (...ids) => {
+  if (planted.on.size) {
+    return;
+  }
+  if (planted.test !== undefined && !planted.byTest.has(planted.test)) {
+    planted.byTest.set(planted.test, new Map());
+  }
+  const hits =
+    planted.test === undefined
+      ? planted.loading
+      : planted.byTest.get(planted.test);
+  for (const id of ids) {
+    count(hits, id);
+  }
+};
+let running;
+const modules = createModules({
+  root,
+  compile: createLoader({ root, ...built }),
+  aliases: built.aliases,
+  keepLoaded: settings.keepLoaded,
+  replace: settings.replace,
+  builtIn: {
+    'fast-check': createProperties({
+      blood: built.blood,
+      explore: () => details,
+      shrinks: () => details && !running?.failing
+    })
+  }
+});
+const environment = { ...process.env };
+const freeAll = async () => {
+  if (settings.onTimeout) {
+    const free = modules.load(settings.onTimeout);
+    await (free.default ?? free)();
+  }
+};
+const runner = suites.createRunner({
+  defaultTimeout: () => modules.testTimeout,
+  onExpire: freeAll
+});
+for (const kind of ['uncaughtException', 'unhandledRejection']) {
+  process.on(kind, (error) => runner.interrupt(error));
+}
+
+const soon = (work) =>
+  Promise.race([
+    work.then(
+      () => true,
+      () => true
+    ),
+    new Promise((done) => {
+      realSetTimeout(done, CLOSE_MS, false);
+    })
+  ]);
+
+let file;
+let suite;
+let openBlocks = new Set();
+
+async function closeBlocks() {
+  for (const { hooks } of [...openBlocks].reverse()) {
+    for (const { run } of hooks.afterAll) {
+      const closing = (async () => run())();
+      if (!(await soon(closing))) {
+        await freeAll();
+        await soon(closing);
+      }
+    }
+  }
+  openBlocks = new Set();
+}
+
+function restoreEnvironment() {
+  for (const key of Object.keys(process.env)) {
+    if (!(key in environment)) {
+      delete process.env[key];
+    }
+  }
+  Object.assign(process.env, environment);
+}
+
+function activate({ on, hitLimit }) {
+  planted.on = new Set(on);
+  planted.reached = new Set();
+  planted.hits = 0;
+  planted.limit = hitLimit || Infinity;
+}
+
+const EMPTY = {
+  crashed: '',
+  worn: false,
+  failed: false,
+  index: -1,
+  name: '',
+  message: '',
+  hits: 0,
+  reached: [],
+  us: 0,
+  expired: false,
+  rss: 0,
+  names: [],
+  times: [],
+  failures: [],
+  mutants: []
+};
+/** The error, with only the project's own lines in its trace. */
+const readable = (error) =>
+  String(error?.stack ?? error)
+    .split('\n')
+    .filter(
+      (line) =>
+        !/^\s+at /.test(line) ||
+        !(line.includes(__dirname) || line.includes('node:internal'))
+    )
+    .join('\n')
+    .replaceAll(`${root}/`, '');
+const micros = (from) => Math.ceil((now() - from) * 1000);
+
+const outcome = (failure, extra) => ({
+  worn: modules.rewired(),
+  failed: Boolean(failure),
+  index: failure?.test ?? -1,
+  name: failure?.name ?? '',
+  message: String(failure?.error?.message ?? failure?.error ?? '').slice(
+    0,
+    details ? 4000 : 300
+  ),
+  hits: planted.hits,
+  reached: [...planted.reached],
+  ...extra
+});
+
+const commands = {
+  async load(command) {
+    const started = now();
+    await closeBlocks();
+    modules.reset({ vendor: command.vendor });
+    restoreEnvironment();
+    file = command.file;
+    activate(command);
+    planted.test = undefined;
+    const { suite: collected, globals } = suites.createCollector();
+    suite = collected;
+    Object.assign(globalThis, globals, { jest: modules.globalJest });
+    let failure;
+    try {
+      modules.loadSetup(settings.setup);
+      modules.load(file);
+    } catch (error) {
+      failure = { name: 'load', error };
+    }
+    return outcome(failure, {
+      us: micros(started),
+      rss: process.memoryUsage().rss,
+      names: command.report
+        ? suite.tests.map((test) =>
+            suites.enabled(suite, test) ? fullName(test) : ''
+          )
+        : []
+    });
+  },
+
+  async run(command) {
+    activate(command);
+    const wanted = command.tests.length ? new Set(command.tests) : undefined;
+    const limit = { at: now() + command.limitMs, expired: false };
+    const times = [];
+    const failures = [];
+    let startedTest;
+    const started = now();
+    const failure = await runner.runBlock(suite.top, {
+      bail: !command.report,
+      limit,
+      wanted: (test) =>
+        suites.enabled(suite, test) && (!wanted || wanted.has(test.index)),
+      keepHooks: settings.keepHooks
+        ? (node, kind) => {
+            const open = kind === 'afterAll' || openBlocks.has(node);
+            openBlocks.add(node);
+            return open;
+          }
+        : undefined,
+      hook: () => {
+        planted.test = HOOK;
+      },
+      start: (test) => {
+        running = test;
+        planted.test = test.index;
+        startedTest = now();
+      },
+      end: (test, failed) => {
+        times.push({ index: test.index, us: micros(startedTest) });
+        if (failed) {
+          failures.push(failed.name, readable(failed.error));
+        }
+      }
+    });
+    return outcome(failure, {
+      us: micros(started),
+      expired: limit.expired,
+      times: command.report ? times : [],
+      failures: command.report ? failures : []
+    });
+  },
+
+  coverage() {
+    const mutants = new Map();
+    const entry = (id) => {
+      if (!mutants.has(id)) {
+        mutants.set(id, {
+          id,
+          hits: 0,
+          loading: false,
+          hooked: false,
+          tests: []
+        });
+      }
+      return mutants.get(id);
+    };
+    for (const [id, hits] of planted.loading) {
+      Object.assign(entry(id), { loading: true, hits });
+    }
+    for (const [test, counts] of planted.byTest) {
+      for (const [id, hits] of counts) {
+        const mutant = entry(id);
+        mutant.hits += hits;
+        if (test === HOOK) {
+          mutant.hooked = true;
+        } else {
+          mutant.tests.push(test);
+        }
+      }
+    }
+    planted.loading = new Map();
+    planted.byTest = new Map();
+    return { mutants: [...mutants.values()] };
+  },
+
+  async close() {
+    await closeBlocks();
+    return { rss: process.memoryUsage().rss };
+  }
+};
+
+let queue = Promise.resolve();
+createInterface({ input: process.stdin })
+  .on('line', (line) => {
+    queue = queue.then(async () => {
+      const command = JSON.parse(line);
+      try {
+        send({ ...EMPTY, ...(await commands[command.op](command)) });
+      } catch (error) {
+        send({ ...EMPTY, crashed: String(error?.stack ?? error) });
+      }
+    });
+  })
+  .on('close', () => queue.finally(() => exit(0)));
+send(EMPTY);
+"#### },
+        File { name: "interop.cjs", text: r####"const { pathToFileURL } = require('node:url');
+const { dirname } = require('node:path');
+
+function bind(target, source, key) {
+  const found = Object.getOwnPropertyDescriptor(source, key);
+  const live =
+    found &&
+    ('get' in found
+      ? source.__esModule
+      : !found.writable && !found.configurable);
+  Object.defineProperty(
+    target,
+    key,
+    live ? found : { enumerable: true, get: () => source[key] }
+  );
+}
+
+/** What the translated files call for `import * as a`, `import a`, `export *` and `import.meta`. */
+Object.assign(globalThis, {
+  __star(source) {
+    if (source?.__esModule) {
+      return source;
+    }
+    const all = {};
+    for (const key of Object.getOwnPropertyNames(Object(source ?? {}))) {
+      if (key !== 'default') {
+        bind(all, source, key);
+      }
+    }
+    return Object.defineProperty(all, 'default', {
+      enumerable: true,
+      value: source
+    });
+  },
+  __default: (source) => (source?.__esModule ? source : { default: source }),
+  __everything(source, exports) {
+    for (const key in source) {
+      if (key !== 'default' && !Object.hasOwn(exports, key)) {
+        bind(exports, source, key);
+      }
+    }
+  },
+  __meta: (filename) => ({
+    filename,
+    dirname: dirname(filename),
+    url: pathToFileURL(filename).href
+  })
+});
+"#### },
+        File { name: "load.cjs", text: r####"const { spawnSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
+const fs = require('node:fs');
+const { dirname, join, relative } = require('node:path');
+const vm = require('node:vm');
+
+const WRAPPER = 'exports, require, module, __filename, __dirname, jest';
+
+const read = (file) => {
+  try {
+    return fs.readFileSync(file);
+  } catch {
+    return undefined;
+  }
+};
+const write = (file, bytes) => {
+  const temporary = `${file}.${process.pid}`;
+  fs.mkdirSync(dirname(file), { recursive: true });
+  fs.writeFileSync(temporary, bytes);
+  fs.renameSync(temporary, file);
+};
+const age = (file) => fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs;
+
+/** Reads the JavaScript Blood wrote for a TypeScript file, and keeps V8's compiled copy next to it. */
+module.exports = function createLoader({ root, js, planted, changed, blood }) {
+  const withBugs = new Set(changed);
+  const compiled = new Map();
+
+  const translate = (path) => {
+    const { status, stdout, stderr } = spawnSync(blood, ['bloodwork:js', path], {
+      encoding: 'utf8',
+      maxBuffer: 1 << 28
+    });
+    if (status !== 0) {
+      throw new Error(`bloodwork could not translate ${path}: ${stderr}`);
+    }
+    return JSON.parse(stdout);
+  };
+
+  return function compile(path) {
+    if (!compiled.has(path)) {
+      const name = relative(root, path);
+      const file = join(root, withBugs.has(name) ? planted : js, `${name}.js`);
+      const fresh = withBugs.has(name) || age(file) >= age(path);
+      const code = fresh ? fs.readFileSync(file, 'utf8') : translate(path);
+      const key = createHash('sha1')
+        .update(`${process.version} ${path} ${code}`)
+        .digest();
+      const stored = fresh ? read(`${file}.bin`) : undefined;
+      const known = stored?.subarray(0, key.length).equals(key);
+      const script = new vm.Script(`(function (${WRAPPER}) {${code}\n})`, {
+        filename: path,
+        cachedData: known ? stored.subarray(key.length) : undefined
+      });
+      if (fresh && (!known || script.cachedDataRejected)) {
+        write(`${file}.bin`, Buffer.concat([key, script.createCachedData()]));
+      }
+      compiled.set(path, script);
+    }
+    return compiled.get(path).runInThisContext();
+  };
+};
+"#### },
+        File { name: "mocks.cjs", text: r####"let restores = new Set();
+let configs = new WeakMap();
+let states = new WeakMap();
+let order = 0;
+
+const freshState = () => ({
+  calls: [],
+  contexts: [],
+  instances: [],
+  invocationCallOrder: [],
+  results: []
+});
+const from = (map, mock, make) => {
+  if (!map.has(mock)) {
+    map.set(mock, make());
+  }
+  return map.get(mock);
+};
+const configOf = (mock) => from(configs, mock, () => ({ once: [] }));
+const stateOf = (mock) => {
+  const state = from(states, mock, freshState);
+  state.lastCall = state.calls.at(-1);
+  return state;
+};
+const isMockFunction = (value) => value?._isMockFunction === true;
+
+function record(mock, self, args) {
+  const state = stateOf(mock);
+  const config = configOf(mock);
+  const result = { type: 'incomplete', value: undefined };
+  state.instances.push(self);
+  state.contexts.push(self);
+  state.calls.push(args);
+  state.results.push(result);
+  state.invocationCallOrder.push((order += 1));
+  try {
+    const run = config.once.length ? config.once.shift() : config.run;
+    const value = run?.apply(self, args);
+    Object.assign(result, { type: 'return', value });
+    return value;
+  } catch (error) {
+    Object.assign(result, { type: 'throw', value: error });
+    throw error;
+  }
+}
+
+function create({ length = 0, name: given, restore } = {}) {
+  let name = given ?? 'jest.fn()';
+  function mock(...args) {
+    return record(mock, this, args);
+  }
+  const always = (run) => {
+    configOf(mock).run = run;
+    return mock;
+  };
+  const once = (run) => {
+    configOf(mock).once.push(run);
+    return mock;
+  };
+  Object.defineProperties(mock, {
+    length: { configurable: true, value: length },
+    name: { configurable: true, value: given ?? 'mockConstructor' },
+    mock: {
+      enumerable: true,
+      get: () => stateOf(mock),
+      set: (state) => states.set(mock, state)
+    }
+  });
+  if (restore) {
+    restores.add(restore);
+  }
+  return Object.assign(mock, {
+    _isMockFunction: true,
+    getMockImplementation: () => configOf(mock).run,
+    mockClear() {
+      states.delete(mock);
+      return mock;
+    },
+    mockReset() {
+      states.delete(mock);
+      configs.delete(mock);
+      return mock;
+    },
+    mockRestore() {
+      mock.mockReset();
+      restore?.();
+    },
+    mockImplementation: always,
+    mockImplementationOnce: once,
+    mockReturnValue: (value) => always(() => value),
+    mockReturnValueOnce: (value) => once(() => value),
+    mockResolvedValue: (value) => always(() => Promise.resolve(value)),
+    mockResolvedValueOnce: (value) => once(() => Promise.resolve(value)),
+    mockRejectedValue: (value) => always(() => Promise.reject(value)),
+    mockRejectedValueOnce: (value) => once(() => Promise.reject(value)),
+    mockReturnThis: () =>
+      always(function self() {
+        return this;
+      }),
+    withImplementation(run, work) {
+      const config = configOf(mock);
+      const before = config.run;
+      config.run = run;
+      const restoreRun = () => {
+        config.run = before;
+      };
+      let result;
+      try {
+        result = work();
+      } catch (error) {
+        restoreRun();
+        throw error;
+      }
+      if (typeof result?.then === 'function') {
+        return Promise.resolve(result).finally(restoreRun);
+      }
+      restoreRun();
+      return undefined;
+    },
+    mockName(next) {
+      name = next;
+      return mock;
+    },
+    getMockName: () => name
+  });
+}
+
+function fn(run) {
+  const mock = create({ length: run?.length });
+  return run ? mock.mockImplementation(run) : mock;
+}
+
+function descriptorOf(object, key) {
+  for (let at = object; at !== null; at = Object.getPrototypeOf(at)) {
+    const descriptor = Object.getOwnPropertyDescriptor(at, key);
+    if (descriptor) {
+      return descriptor;
+    }
+  }
+  throw new Error(`Property ${String(key)} does not exist in this object`);
+}
+
+function spyOn(object, key, access) {
+  const descriptor = descriptorOf(object, key);
+  const original = access ? descriptor[access] : object[key];
+  if (isMockFunction(original)) {
+    return original;
+  }
+  if (typeof original !== 'function') {
+    throw new Error(`Property ${String(key)} is not a function`);
+  }
+  const owned = Object.prototype.hasOwnProperty.call(object, key);
+  const viaDescriptor = access || descriptor.get;
+  const mock = create({
+    restore: () => {
+      if (viaDescriptor) {
+        Object.defineProperty(object, key, descriptor);
+      } else if (owned) {
+        object[key] = original;
+      } else {
+        delete object[key];
+      }
+    }
+  });
+  if (viaDescriptor) {
+    Object.defineProperty(object, key, {
+      ...descriptor,
+      ...(access ? { [access]: mock } : { get: () => mock })
+    });
+  } else {
+    object[key] = mock;
+  }
+  return mock.mockImplementation(function forward(...args) {
+    return original.apply(this, args);
+  });
+}
+
+function replaceProperty(object, key, value) {
+  const { configurable, get, set, value: original } = descriptorOf(object, key);
+  if (!configurable || get || set || typeof original === 'function') {
+    throw new Error(`Property ${String(key)} cannot be replaced`);
+  }
+  const owned = Object.prototype.hasOwnProperty.call(object, key);
+  const restore = () => {
+    restores.delete(restore);
+    if (owned) {
+      object[key] = original;
+    } else {
+      delete object[key];
+    }
+  };
+  restores.add(restore);
+  const replaced = {
+    restore,
+    replaceValue(next) {
+      object[key] = next;
+      return replaced;
+    }
+  };
+  return replaced.replaceValue(value);
+}
+
+const BASES = [Object.prototype, Function.prototype, RegExp.prototype];
+const FIXED = ['length', 'name', 'arguments', 'caller', 'prototype'];
+
+/** A copy of a module whose functions do nothing and record their calls. */
+function automock(value, seen = new Map()) {
+  if (seen.has(value)) {
+    return seen.get(value);
+  }
+  const callable = typeof value === 'function';
+  if (!callable && (value === null || typeof value !== 'object')) {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return [];
+  }
+  const copy = callable
+    ? create({ length: value.length, name: value.name })
+    : {};
+  seen.set(value, copy);
+  const fill = (source, target) => {
+    for (
+      let at = source;
+      at && !BASES.includes(at);
+      at = Object.getPrototypeOf(at)
+    ) {
+      for (const key of Object.getOwnPropertyNames(at)) {
+        const { get } = Object.getOwnPropertyDescriptor(at, key);
+        const skip =
+          key === 'constructor' ||
+          (typeof at === 'function' && FIXED.includes(key));
+        if (!skip && !(key in target) && (!get || at.__esModule)) {
+          target[key] = automock(at[key], seen);
+        }
+      }
+    }
+  };
+  fill(value, copy);
+  if (callable && value.prototype) {
+    fill(value.prototype, copy.prototype);
+  }
+  return copy;
+}
+
+module.exports = {
+  automock,
+  clearAllMocks: () => {
+    states = new WeakMap();
+  },
+  fn,
+  isMockFunction,
+  replaceProperty,
+  resetAllMocks: () => {
+    states = new WeakMap();
+    configs = new WeakMap();
+  },
+  restoreAllMocks: () => {
+    const all = restores;
+    restores = new Set();
+    all.forEach((restore) => restore());
+  },
+  spyOn
+};
+"#### },
+        File { name: "modules.cjs", text: r####"const Module = require('node:module');
+const fs = require('node:fs');
+const { basename, dirname, isAbsolute, join, parse } = require('node:path');
+const mocker = require('./mocks.cjs');
+const strict = require('./strict.cjs');
+const timers = require('./timers.cjs');
+
+const loadReal = Module._load;
+const resolveReal = Module._resolveFilename;
+const plainRequire = Module.prototype.require;
+const TEST_NAMES = 'describe xdescribe fdescribe it fit xit test xtest beforeAll beforeEach afterEach afterAll expect jest';
+const isFile = (path) =>
+  fs.statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
+
+module.exports = function createModules({
+  root,
+  compile,
+  aliases,
+  keepLoaded,
+  replace,
+  builtIn
+}) {
+  const kept = new Set(keepLoaded.map((path) => join(root, path)));
+  const inRoot = {
+    id: root,
+    filename: join(root, 'x'),
+    paths: Module._nodeModulePaths(root)
+  };
+  const isApp = (path) =>
+    path.startsWith(`${root}/`) &&
+    !path.includes('/node_modules/') &&
+    !kept.has(path);
+  let factories = new Map();
+  let mocks = new Map();
+  let vendorMocked = false;
+  let sharedMocks = true;
+
+  /** Where Node finds this path. `./a.js` may also mean `./a.ts`, and undefined means nowhere. */
+  const locate = (path, parent, rest) => {
+    const names = path.endsWith('.js')
+      ? [path, `${path.slice(0, -3)}.ts`]
+      : [path];
+    for (const name of names) {
+      try {
+        return resolveReal.call(Module, name, parent, ...rest);
+      } catch (error) {
+        if (error.code !== 'MODULE_NOT_FOUND') {
+          throw error;
+        }
+      }
+    }
+    return undefined;
+  };
+  /** Where `tsconfig.json` says `@/money` may be. */
+  const aliased = (request) =>
+    aliases.flatMap(({ name, targets }) => {
+      const [head, tail] = name.split('*');
+      if (tail === undefined) {
+        return request === name ? targets : [];
+      }
+      const star = request.slice(head.length, request.length - tail.length);
+      return request === `${head}${star}${tail}`
+        ? targets.map((target) => target.replace('*', () => star))
+        : [];
+    });
+  Module._resolveFilename = (request, parent, ...rest) => {
+    if (isApp(parent?.filename ?? '')) {
+      const local = request.startsWith('.') || isAbsolute(request);
+      const paths = local
+        ? [request]
+        : aliased(request).map((path) => join(root, path));
+      for (const path of paths) {
+        const found = locate(path, parent, rest);
+        if (found) {
+          return found;
+        }
+      }
+    }
+    return resolveReal.call(Module, request, parent, ...rest);
+  };
+  const resolve = (request, parent) => Module._resolveFilename(request, parent);
+  const forget = (all) => {
+    for (const path of Object.keys(Module._cache)) {
+      if (all ? !own.has(path) : isApp(path)) {
+        delete Module._cache[path];
+      }
+    }
+  };
+  const own = new Set(Object.keys(Module._cache));
+
+  const automock = (path, request, parent) => {
+    const before = { ...Module._cache };
+    const actual = loadReal(request, parent, false);
+    for (const key of Object.keys(Module._cache)) {
+      if (!before[key] && isApp(key)) {
+        delete Module._cache[key];
+      }
+    }
+    return mocker.automock(actual);
+  };
+  /** A stand-in the project wrote itself, in a `__mocks__` folder. */
+  const manualMock = (path, request) => {
+    const beside = isAbsolute(path) && !path.includes('/node_modules/');
+    const base = beside
+      ? join(dirname(path), '__mocks__', parse(basename(path)).name)
+      : join(root, '__mocks__', request);
+    return ['.ts', '.js'].map((end) => base + end).find(isFile);
+  };
+  const requireMock = (path, request, parent) => {
+    if (!mocks.has(path)) {
+      const factory = factories.get(path);
+      const byHand = manualMock(path, request);
+      mocks.set(
+        path,
+        factory
+          ? factory()
+          : byHand
+          ? loadReal(byHand, parent, false)
+          : automock(path, request, parent)
+      );
+    }
+    return mocks.get(path);
+  };
+
+  Module._load = function load(request, parent, isMain) {
+    if (request === '@jest/globals') {
+      return Object.fromEntries(
+        TEST_NAMES.split(' ').map((name) => [name, globalThis[name]])
+      );
+    }
+    if (isApp(parent?.filename ?? '')) {
+      const own = replace[request];
+      if (own && own !== request) {
+        return api.load(own);
+      }
+      if (!own && builtIn[request]) {
+        return builtIn[request];
+      }
+    }
+    const path = resolve(request, parent);
+    if (factories.size) {
+      if (factories.has(path)) {
+        return requireMock(path, request, parent);
+      }
+    }
+    return loadReal(request, parent, isMain);
+  };
+
+  const jestFor = (module) => {
+    const setMock = (request, factory) => {
+      const path = resolve(request, module);
+      if (!sharedMocks && !isApp(path) && !vendorMocked) {
+        vendorMocked = true;
+        forget(true);
+      }
+      factories.set(path, factory);
+      mocks.delete(path);
+      return jest;
+    };
+    const unset = (request) => {
+      factories.delete(resolve(request, module));
+      return jest;
+    };
+    const chain = (work) => (...args) => {
+      work(...args);
+      return jest;
+    };
+    const jest = Object.assign(Object.create(strict('jest.')), {
+      ...timers.plain,
+      ...Object.fromEntries(
+        Object.entries(timers.chained).map(([name, work]) => [name, chain(work)])
+      ),
+      fn: mocker.fn,
+      spyOn: mocker.spyOn,
+      replaceProperty: mocker.replaceProperty,
+      mocked: (value) => value,
+      isMockFunction: mocker.isMockFunction,
+      mock: setMock,
+      doMock: setMock,
+      unmock: unset,
+      dontMock: unset,
+      requireActual: (request) => loadReal(request, module, false),
+      requireMock: (request) =>
+        requireMock(resolve(request, module), request, module),
+      resetModules: chain(() => {
+        mocks = new Map();
+        forget(false);
+      }),
+      isolateModules: chain((work) => {
+        const outer = { mocks, cache: { ...Module._cache } };
+        mocks = new Map();
+        forget(false);
+        try {
+          work();
+        } finally {
+          forget(false);
+          mocks = outer.mocks;
+          Object.assign(Module._cache, outer.cache);
+        }
+      }),
+      clearAllMocks: chain(() => mocker.clearAllMocks()),
+      resetAllMocks: chain(() => mocker.resetAllMocks()),
+      restoreAllMocks: chain(() => mocker.restoreAllMocks()),
+      createMockFromModule: (request) =>
+        automock(resolve(request, module), request, module),
+      setMock: (request, value) => setMock(request, () => value),
+      setTimeout: chain((ms) => {
+        api.testTimeout = ms;
+      })
+    });
+    return jest;
+  };
+
+  Module._extensions['.ts'] = (module, path) => {
+    const require = (request) => module.require(request);
+    require.resolve = (request) => resolve(request, module);
+    require.cache = Module._cache;
+    require.main = process.mainModule;
+    require.extensions = Module._extensions;
+    compile(path).call(
+      module.exports,
+      module.exports,
+      require,
+      module,
+      path,
+      dirname(path),
+      jestFor(module)
+    );
+  };
+
+  const api = {
+    testTimeout: 5000,
+    rewired: () => Module.prototype.require !== plainRequire,
+    /** A file of the project, or a package. */
+    load: (path) => {
+      const file = isAbsolute(path) ? path : join(root, path);
+      return Module._load(isFile(file) ? file : path, inRoot, false);
+    },
+    loadSetup: (paths) => {
+      sharedMocks = true;
+      paths.forEach(api.load);
+      sharedMocks = false;
+    },
+    reset: ({ vendor = false } = {}) => {
+      timers.chained.useRealTimers();
+      mocker.restoreAllMocks();
+      factories = new Map();
+      mocks = new Map();
+      forget(vendor || vendorMocked);
+      vendorMocked = false;
+      api.testTimeout = 5000;
+    },
+    globalJest: jestFor(inRoot)
+  };
+  return api;
+};
+"#### },
+        File { name: "network.cjs", text: r####"const dgram = require('node:dgram');
+const net = require('node:net');
+
+const HERE = /^(localhost|.*\.localhost|127(\.\d+){3}|::1|::ffff:127(\.\d+){3}|0\.0\.0\.0|::)$/i;
+
+/** Tests may talk to this machine. Any other host must be in the settings. */
+module.exports = function guardNetwork(allowed) {
+  const { connect } = net.Socket.prototype;
+  const { listen } = net.Server.prototype;
+  const { send, connect: connectUdp } = dgram.Socket.prototype;
+  const open = (host) =>
+    !host || allowed.includes('*') || allowed.includes(host) || HERE.test(host);
+  const refusal = (host) =>
+    Object.assign(
+      new Error(
+        `bloodwork blocked a connection to ${host}. To allow it, add it to "network" in bloodwork.json`
+      ),
+      { code: 'ECONNREFUSED', host }
+    );
+
+  net.Socket.prototype.connect = function guarded(...args) {
+    const [first, second] = Array.isArray(args[0]) ? args[0] : args;
+    const target =
+      first !== null && typeof first === 'object'
+        ? first
+        : { host: typeof second === 'string' ? second : undefined };
+    if (target.path || open(target.host)) {
+      return connect.apply(this, args);
+    }
+    process.nextTick(() => this.destroy(refusal(target.host)));
+    return this;
+  };
+  dgram.Socket.prototype.send = function guarded(...args) {
+    const host = args.slice(1).find((arg) => typeof arg === 'string');
+    if (!open(host)) {
+      throw refusal(host);
+    }
+    return send.apply(this, args);
+  };
+  dgram.Socket.prototype.connect = function guarded(port, host, ...rest) {
+    if (typeof host === 'string' && !open(host)) {
+      throw refusal(host);
+    }
+    return connectUdp.call(this, port, host, ...rest);
+  };
+
+  /** Port 0 on every address can hand out a port that another program already uses on 127.0.0.1. */
+  net.Server.prototype.listen = function onThisMachine(port, ...rest) {
+    return listen.call(
+      this,
+      port === 0 && typeof rest[0] !== 'string'
+        ? net._createServerHandle('127.0.0.1', 0, 4)
+        : port,
+      ...rest
+    );
+  };
+};
+"#### },
+        File { name: "properties.cjs", text: r####"const { spawnSync } = require('node:child_process');
+const { inspect } = require('node:util');
+const strict = require('./strict.cjs');
+
+const SHRINK_TRIES = 256;
+/** A filter runs here, not in Blood, so each filtered value comes with spares. */
+const SPARES = 24;
+const SKIPPED = new Error('This case does not count');
+const UNFIT = new Error(`A filter refused ${SPARES} values in a row`);
+
+/** `shape` tells Blood what to draw. `build` turns the drawn value into the test's own. */
+const methods = Object.assign(Object.create(strict('arbitrary.')), {
+  noShrink() {
+    return this;
+  }
+});
+const arbitrary = (shape, build) => ({
+  __proto__: methods,
+  shape,
+  build,
+  map: (change) => arbitrary(shape, (raw) => change(build(raw))),
+  filter: (keep) =>
+    arbitrary({ kind: 'list', min: SPARES, max: SPARES, of: shape }, (raw) => {
+      for (const each of raw) {
+        const value = build(each);
+        if (keep(value)) {
+          return value;
+        }
+      }
+      throw UNFIT;
+    })
+});
+const whole = (min, max) =>
+  arbitrary({ kind: 'whole', min, max }, (raw) => raw);
+const all = (parts) =>
+  arbitrary({ kind: 'all', of: parts.map(({ shape }) => shape) }, (raw) =>
+    parts.map(({ build }, i) => build(raw[i]))
+  );
+
+const oneOf = (parts) =>
+  arbitrary(
+    { kind: 'one', of: parts.map(({ shape }) => shape) },
+    ([choice, raw]) => parts[choice].build(raw)
+  );
+const listOf = (of, min, max) =>
+  arbitrary({ kind: 'list', min, max, of: of.shape }, (raw) =>
+    raw.map(of.build)
+  );
+const SAFE = Number.MAX_SAFE_INTEGER;
+const LATEST = 8_640_000_000_000_000;
+const PRINTABLE = [32, 126];
+
+/** Whole numbers times powers of two reach tiny and huge values, and shrink to round ones. */
+function decimal(round) {
+  return ({
+    min = -Infinity,
+    max = Infinity,
+    noNaN = false,
+    noDefaultInfinity = false
+  } = {}) => {
+    const edges = [0, -0, 1, -1, min, max].filter(
+      (value) =>
+        value >= min &&
+        value <= max &&
+        (Number.isFinite(value) || !noDefaultInfinity)
+    );
+    const finite = Number.isFinite(min) && Number.isFinite(max);
+    const spread = finite
+      ? whole(0, SAFE).map((part) => round(min + (max - min) * (part / SAFE)))
+      : all([whole(-SAFE, SAFE), whole(-80, 80)]).map(([digits, power]) =>
+          round(digits * 2 ** power)
+        );
+    const inside = spread.map((value) => Math.min(max, Math.max(min, value)));
+    const special = generators.constantFrom(...edges, ...(noNaN ? [] : [NaN]));
+    return oneOf([special, inside, inside, inside, inside]);
+  };
+}
+
+function unique(
+  of,
+  {
+    minLength: min = 0,
+    maxLength: max = min + 10,
+    selector = (value) => value,
+    comparator = Object.is
+  } = {}
+) {
+  const same =
+    typeof comparator === 'function'
+      ? comparator
+      : (a, b) => (comparator === 'IsStrictlyEqual' ? a === b : Object.is(a, b));
+  return all([whole(min, max), listOf(of, max + SPARES, max + SPARES)]).map(
+    ([length, values]) => {
+      const kept = [];
+      for (const value of values) {
+        const key = selector(value);
+        if (!kept.some((other) => same(selector(other), key))) {
+          kept.push(value);
+        }
+      }
+      if (kept.length < min) {
+        throw UNFIT;
+      }
+      return kept.slice(0, length);
+    }
+  );
+}
+
+const WORD = 0xffffffff;
+function bigInt(first, second) {
+  const { min = -(2n ** 255n), max = 2n ** 255n - 1n } =
+    typeof first === 'bigint' ? { min: first, max: second } : first ?? {};
+  return listOf(whole(0, WORD), 8, 8).map(
+    (words) =>
+      min +
+      (words.reduce((sum, word) => (sum << 32n) + BigInt(word), 0n) %
+        (max - min + 1n))
+  );
+}
+
+const ABSENT = Symbol('absent');
+const text = ({ minLength: min = 0, maxLength: max = min + 10 } = {}) =>
+  listOf(whole(...PRINTABLE), min, max).map((codes) =>
+    String.fromCharCode(...codes)
+  );
+const option = (of, { nil = null, freq = 5 } = {}) =>
+  oneOf([generators.constant(nil), ...Array(freq).fill(of)]);
+
+const generators = {
+  maxSafeInteger: () => whole(-SAFE, SAFE),
+  maxSafeNat: () => whole(0, SAFE),
+  double: decimal((value) => value),
+  float: decimal(Math.fround),
+  bigInt,
+  string: text,
+  date: ({ min = new Date(-LATEST), max = new Date(LATEST) } = {}) =>
+    whole(Number(min), Number(max)).map((ms) => new Date(ms)),
+  option,
+  uniqueArray: unique,
+  dictionary: (key, value, { minKeys = 0, maxKeys = minKeys + 10 } = {}) =>
+    unique(all([key, value]), {
+      minLength: minKeys,
+      maxLength: maxKeys,
+      selector: ([name]) => name
+    }).map(Object.fromEntries),
+  integer: ({ min = -0x80000000, max = 0x7fffffff } = {}) => whole(min, max),
+  nat: (max = 0x7fffffff) => whole(0, max),
+  boolean: () => arbitrary({ kind: 'flag' }, (raw) => raw),
+  constant: (value) => arbitrary({ kind: 'same' }, () => value),
+  constantFrom: (...values) =>
+    arbitrary({ kind: 'pick', count: values.length }, (raw) => values[raw]),
+  oneof: (...parts) =>
+    oneOf(
+      parts.flatMap((part) => {
+        if (Object.hasOwn(part, 'arbitrary')) {
+          return Array(part.weight).fill(part.arbitrary);
+        }
+        return Object.hasOwn(part, 'shape') ? [part] : [];
+      })
+    ),
+  array: (of, { minLength: min = 0, maxLength: max = min + 10 } = {}) =>
+    listOf(of, min, max),
+  tuple: (...parts) => all(parts),
+  record: (fields, { requiredKeys = Object.keys(fields) } = {}) => {
+    const names = Object.keys(fields);
+    const parts = names.map((name) =>
+      requiredKeys.includes(name)
+        ? fields[name]
+        : option(fields[name], { nil: ABSENT, freq: 1 })
+    );
+    return all(parts).map((values) =>
+      Object.fromEntries(
+        names
+          .map((name, i) => [name, values[i]])
+          .filter(([, value]) => value !== ABSENT)
+      )
+    );
+  }
+};
+
+/** Stands in for `fast-check`. Blood makes the cases and shrinks the failures. */
+module.exports = function createProperties({ blood, shrinks, explore }) {
+  const made = new Map();
+  let shared = {};
+
+  const ask = (verb, request) => {
+    const { status, stdout, stderr } = spawnSync(blood, [`bloodwork:${verb}`], {
+      input: JSON.stringify(request),
+      encoding: 'utf8',
+      maxBuffer: 1 << 28
+    });
+    if (status !== 0) {
+      throw new Error(`Blood could not make cases: ${stderr}`);
+    }
+    return stdout.trimEnd().split('\n');
+  };
+  const casesFor = (shape, seed, count) => {
+    const key = `${seed} ${count} ${shape}`;
+    if (!made.has(key)) {
+      made.set(key, ask('cases', { shape, seed, count, verdicts: '' }));
+    }
+    return made.get(key);
+  };
+
+  const property = (...args) => {
+    const check = args.pop();
+    return { all: all(args), check, isAsync: false };
+  };
+  const describe = (error, index, args, seed) => {
+    const failure = new Error(
+      `Property failed on case ${index + 1}: ${inspect(args, {
+        depth: 6
+      })}\nTo run it again: { seed: ${seed} }\n${error?.message ?? error}`
+    );
+    failure.cause = error;
+    return failure;
+  };
+  const FALSE = new Error('The property returned false');
+
+  function* search({ all: parts }, given) {
+    const {
+      seed: wanted = explore() ? Math.floor(Math.random() * WORD) : 1,
+      numRuns = 100,
+      examples = []
+    } = { ...shared, ...given };
+    for (const [index, example] of examples.entries()) {
+      const error = yield example;
+      if (error) {
+        throw describe(error, index, example, wanted);
+      }
+    }
+    const shape = JSON.stringify(parts.shape);
+    const seed = wanted >>> 0;
+    const lines = casesFor(shape, seed, numRuns);
+    for (const [index, line] of lines.entries()) {
+      let error = yield parts.build(JSON.parse(line));
+      if (error) {
+        let args = parts.build(JSON.parse(line));
+        let verdicts = '';
+        while (shrinks()) {
+          const [next] = ask('smaller', {
+            shape,
+            seed: seed + index,
+            count: SHRINK_TRIES,
+            verdicts
+          });
+          if (next.startsWith('=')) {
+            args = parts.build(JSON.parse(next.slice(1)));
+            break;
+          }
+          const smaller = fitting(() => parts.build(JSON.parse(next)));
+          const still = smaller && (yield smaller);
+          verdicts += still ? 'F' : 'P';
+          error = still ?? error;
+        }
+        throw describe(error, index, args, seed);
+      }
+    }
+  }
+
+  const fitting = (build) => {
+    try {
+      return build();
+    } catch (error) {
+      if (error === UNFIT) {
+        return undefined;
+      }
+      throw error;
+    }
+  };
+
+  const failureOf = (caught) =>
+    caught === SKIPPED ? undefined : caught ?? new Error('Empty failure');
+  const sample = (of, given) => {
+    const { numRuns = 10, seed = 1 } =
+      typeof given === 'number' ? { numRuns: given } : given ?? {};
+    return casesFor(JSON.stringify(of.shape), seed >>> 0, numRuns).map((line) =>
+      of.build(JSON.parse(line))
+    );
+  };
+
+  const assert = (tested, parameters) => {
+    const steps = search(tested, parameters);
+    if (tested.isAsync) {
+      return (async () => {
+        for (let step = steps.next(); !step.done; ) {
+          let error;
+          try {
+            error = (await tested.check(...step.value)) === false && FALSE;
+          } catch (caught) {
+            error = failureOf(caught);
+          }
+          step = steps.next(error || undefined);
+        }
+      })();
+    }
+    for (let step = steps.next(); !step.done; ) {
+      let error;
+      try {
+        error = tested.check(...step.value) === false && FALSE;
+      } catch (caught) {
+        error = failureOf(caught);
+      }
+      step = steps.next(error || undefined);
+    }
+    return undefined;
+  };
+
+  return Object.assign(Object.create(strict('fc.')), generators, {
+    pre: (fits) => {
+      if (!fits) {
+        throw SKIPPED;
+      }
+    },
+    sample,
+    configureGlobal: (parameters) => {
+      shared = parameters;
+    },
+    readConfigureGlobal: () => shared,
+    resetConfigureGlobal: () => {
+      shared = {};
+    },
+    property,
+    asyncProperty: (...args) => ({ ...property(...args), isAsync: true }),
+    assert
+  });
+};
+"#### },
+        File { name: "strict.cjs", text: r####"/** Names that Node, promises and printers look for on any object. */
+const ASKED_BY_OTHERS = new Set([
+  'then',
+  'toJSON',
+  'asymmetricMatch',
+  'constructor',
+  'default',
+  '__esModule',
+  '$$typeof',
+  'nodeType',
+  'inspect',
+  '_isMockFunction'
+]);
+
+/** A prototype that turns a missing feature into a clear message. */
+module.exports = (label) =>
+  new Proxy(Object.create(null), {
+    get(_target, key) {
+      if (typeof key === 'symbol' || ASKED_BY_OTHERS.has(key)) {
+        return Function.prototype[key];
+      }
+      if (key in Function.prototype) {
+        return Function.prototype[key];
+      }
+      throw new Error(`bloodwork does not support ${label}${key}`);
+    }
+  });
+"#### },
+        File { name: "suite.cjs", text: r####"const createEach = require('./each.cjs');
+const { expect, finishTally } = require('./expect.cjs');
+const strict = require('./strict.cjs');
+
+const realSetTimeout = setTimeout;
+const realClearTimeout = clearTimeout;
+const now = performance.now.bind(performance);
+
+const block = (name, parent) => ({
+  name,
+  parent,
+  children: [],
+  hooks: { beforeAll: [], beforeEach: [], afterEach: [], afterAll: [] },
+  skip: Boolean(parent?.skip),
+  only: Boolean(parent?.only)
+});
+
+function createCollector() {
+  const suite = { top: block('', undefined), tests: [], focused: false };
+  let current = suite.top;
+
+  const describing = (flags) => (name, body) => {
+    const next = Object.assign(block(String(name), current), flags);
+    current.children.push(next);
+    current = next;
+    try {
+      body();
+    } finally {
+      current = next.parent;
+    }
+  };
+  const testing = (flags) => (name, run, timeout) => {
+    const test = {
+      test: true,
+      name: String(name),
+      run,
+      timeout,
+      parent: current,
+      index: suite.tests.length,
+      skip: current.skip,
+      only: current.only,
+      ...flags
+    };
+    current.children.push(test);
+    suite.tests.push(test);
+  };
+  const focus = (make) => (...args) => {
+    suite.focused = true;
+    make({ only: true })(...args);
+  };
+  const describe = describing({});
+  describe.only = focus(describing);
+  describe.skip = describing({ skip: true });
+  const it = testing({});
+  Object.setPrototypeOf(it, strict('test.'));
+  Object.setPrototypeOf(describe, strict('describe.'));
+  it.only = focus(testing);
+  it.skip = testing({ skip: true });
+  it.todo = (name) => it.skip(name, () => undefined);
+  it.failing = testing({ failing: true });
+  it.concurrent = testing({});
+  [
+    it,
+    it.only,
+    it.skip,
+    it.failing,
+    it.concurrent,
+    describe,
+    describe.only,
+    describe.skip
+  ].forEach((register) => {
+    register.each = createEach(register);
+  });
+  const hook = (kind) => (run, timeout) =>
+    current.hooks[kind].push({ run, timeout });
+
+  return {
+    suite,
+    globals: {
+      describe,
+      xdescribe: describe.skip,
+      fdescribe: describe.only,
+      it,
+      fit: it.only,
+      xit: it.skip,
+      test: it,
+      xtest: it.skip,
+      beforeAll: hook('beforeAll'),
+      beforeEach: hook('beforeEach'),
+      afterEach: hook('afterEach'),
+      afterAll: hook('afterAll'),
+      expect
+    }
+  };
+}
+
+const fullName = ({ name, parent }) =>
+  parent?.name ? `${fullName(parent)} ${name}` : name;
+
+const enabled = (suite, test) => !test.skip && (!suite.focused || test.only);
+
+const chain = (node) => (node ? [...chain(node.parent), node] : []);
+
+/** Counts checks from zero, or says why the count is wrong. */
+const finishTallyOf = (test) => {
+  try {
+    finishTally();
+    return undefined;
+  } catch (error) {
+    return test && { error };
+  }
+};
+
+function createRunner({ defaultTimeout, onExpire }) {
+  let interrupt;
+
+  function call(step, label, limit) {
+    let timer;
+    const own = step.timeout ?? defaultTimeout();
+    const left = limit.at - now();
+    const stopped = new Promise((_, reject) => {
+      interrupt = reject;
+      timer = realSetTimeout(async () => {
+        limit.expired ||= left < own;
+        limit.at = Infinity;
+        await onExpire();
+        reject(new Error(`Timed out: ${label}`));
+      }, Math.max(0, Math.min(own, left)));
+    });
+    const work = async () =>
+      step.run.length
+        ? new Promise((done, fail) => {
+            const finish = (error) => (error ? fail(error) : done());
+            Promise.resolve(step.run(finish)).catch(fail);
+          })
+        : step.run();
+    return Promise.race([work(), stopped]).finally(() => {
+      interrupt = undefined;
+      realClearTimeout(timer);
+    });
+  }
+
+  async function runTest(test, limit) {
+    const blocks = chain(test.parent);
+    let failure;
+    const attempt = async (step, label) => {
+      try {
+        await call(step, label, limit);
+        return true;
+      } catch (error) {
+        failure ??= { error: error ?? new Error('Empty failure') };
+        return false;
+      }
+    };
+    for (const step of blocks.flatMap(({ hooks }) => hooks.beforeEach)) {
+      if (!failure) {
+        await attempt(step, 'beforeEach');
+      }
+    }
+    if (!failure) {
+      finishTallyOf(undefined);
+      await attempt(test, test.name);
+      if (!failure) {
+        failure = finishTallyOf(test);
+      }
+      if (test.failing) {
+        failure = failure
+          ? undefined
+          : { error: new Error('Expected test to fail') };
+      }
+    }
+    for (const { hooks } of [...blocks].reverse()) {
+      for (const step of hooks.afterEach) {
+        await attempt(step, 'afterEach');
+      }
+    }
+    return failure;
+  }
+
+  async function runBlock(node, on) {
+    const inside = (child) =>
+      child.test ? on.wanted(child) : child.children.some(inside);
+    if (!inside(node)) {
+      return undefined;
+    }
+    let failure;
+    const hooks = async (kind) => {
+      for (const step of on.keepHooks?.(node, kind) ? [] : node.hooks[kind]) {
+        on.hook();
+        try {
+          await call(step, kind, on.limit);
+        } catch (error) {
+          failure ??= { test: -1, name: `${fullName(node)} ${kind}`, error };
+        }
+      }
+    };
+    await hooks('beforeAll');
+    for (const child of failure ? [] : node.children) {
+      let failed;
+      if (!child.test) {
+        failed = await runBlock(child, on);
+      } else if (inside(child)) {
+        on.start(child);
+        const result = await runTest(child, on.limit);
+        failed = result && {
+          test: child.index,
+          name: fullName(child),
+          error: result.error
+        };
+        on.end(child, failed);
+      }
+      failure ??= failed;
+      if (failure && on.bail) {
+        break;
+      }
+    }
+    await hooks('afterAll');
+    return failure;
+  }
+
+  return { call, runBlock, interrupt: (error) => interrupt?.(error) };
+}
+
+module.exports = {
+  createCollector,
+  createRunner,
+  enabled,
+  fullName,
+  now
+};
+"#### },
+        File { name: "timers.cjs", text: r####"const RealDate = Date;
+const NAMES = [
+  'setTimeout',
+  'clearTimeout',
+  'setInterval',
+  'clearInterval',
+  'setImmediate',
+  'clearImmediate'
+];
+const MOST_RUNS = 100_000;
+const real = Object.fromEntries(NAMES.map((name) => [name, globalThis[name]]));
+
+let now = 0;
+let waiting = new Map();
+let nextId = 1;
+
+class FakeDate extends RealDate {
+  constructor(...args) {
+    super(...(args.length ? args : [now]));
+  }
+
+  static now() {
+    return now;
+  }
+}
+
+const add = (run, delay, args, every) => {
+  const id = nextId;
+  nextId += 1;
+  const timer = { id, run, args, every, delay: Math.max(0, delay || 0) };
+  timer.at = now + timer.delay;
+  waiting.set(id, timer);
+  const handle = {
+    [Symbol.toPrimitive]: () => id,
+    ref: () => handle,
+    unref: () => handle,
+    hasRef: () => true,
+    refresh: () => {
+      timer.at = now + timer.delay;
+      return handle;
+    }
+  };
+  return handle;
+};
+const remove = (handle) => void waiting.delete(Number(handle ?? NaN));
+const fakes = {
+  setTimeout: (run, delay, ...args) => add(run, delay, args),
+  setInterval: (run, delay, ...args) =>
+    add(run, delay, args, Math.max(1, delay || 0)),
+  setImmediate: (run, ...args) => add(run, 0, args),
+  clearTimeout: remove,
+  clearInterval: remove,
+  clearImmediate: remove
+};
+
+const soonest = (timers) =>
+  [...timers].sort((a, b) => a.at - b.at || a.id - b.id)[0];
+
+function fire(timer) {
+  now = Math.max(now, timer.at);
+  if (timer.every) {
+    timer.at = now + timer.every;
+  } else {
+    waiting.delete(timer.id);
+  }
+  timer.run(...timer.args);
+}
+
+/** Each way to move time is a list of timers to fire, one at a time, so tests can wait in between. */
+function* until(end) {
+  for (;;) {
+    const next = soonest([...waiting.values()].filter(({ at }) => at <= end));
+    if (!next) {
+      break;
+    }
+    fire(next);
+    yield;
+  }
+  now = end;
+}
+
+function* everything() {
+  for (let runs = 0; waiting.size; runs += 1) {
+    if (runs === MOST_RUNS) {
+      throw new Error(`Still timers left after ${MOST_RUNS} runs`);
+    }
+    fire(soonest(waiting.values()));
+    yield;
+  }
+}
+
+function* pending() {
+  const known = new Set(waiting.keys());
+  while (known.size) {
+    const next = soonest(
+      [...waiting.values()].filter(({ id }) => known.has(id))
+    );
+    if (!next) {
+      break;
+    }
+    known.delete(next.id);
+    fire(next);
+    yield;
+  }
+}
+
+function* steps(count = 1) {
+  for (let i = 0; i < count && waiting.size; i += 1) {
+    fire(soonest(waiting.values()));
+    yield;
+  }
+}
+
+const atOnce = (move) => (...args) => {
+  const moves = move(...args);
+  while (!moves.next().done);
+};
+const waitingBetween = (move) => async (...args) => {
+  const pause = () => new Promise((done) => real.setImmediate(done));
+  await pause();
+  for (const moves = move(...args); !moves.next().done; ) {
+    await pause();
+  }
+  await pause();
+};
+
+function useRealTimers() {
+  Object.assign(globalThis, real, { Date: RealDate });
+}
+
+/** Fakes the clock and the timers. Ticks and microtasks stay real. */
+function useFakeTimers({ now: start = RealDate.now(), doNotFake = [] } = {}) {
+  now = Number(start);
+  waiting = new Map();
+  for (const name of NAMES) {
+    globalThis[name] = doNotFake.includes(name) ? real[name] : fakes[name];
+  }
+  globalThis.Date = doNotFake.includes('Date') ? RealDate : FakeDate;
+}
+
+const byTime = (ms) => until(now + ms);
+
+module.exports = {
+  /** Calls that give `jest` back, so tests can chain them. */
+  chained: {
+    useFakeTimers,
+    useRealTimers,
+    setSystemTime: (value = RealDate.now()) => {
+      now = Number(value);
+    },
+    advanceTimersByTime: atOnce(byTime),
+    advanceTimersToNextTimer: atOnce(steps),
+    runAllTimers: atOnce(everything),
+    runOnlyPendingTimers: atOnce(pending),
+    clearAllTimers: () => waiting.clear()
+  },
+  plain: {
+    advanceTimersByTimeAsync: waitingBetween(byTime),
+    advanceTimersToNextTimerAsync: waitingBetween(steps),
+    runAllTimersAsync: waitingBetween(everything),
+    runOnlyPendingTimersAsync: waitingBetween(pending),
+    getTimerCount: () => waiting.size,
+    now: () => globalThis.Date.now(),
+    getRealSystemTime: () => RealDate.now()
+  }
+};
+"#### },
+    ]
+}

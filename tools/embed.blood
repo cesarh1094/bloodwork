@@ -1,0 +1,18 @@
+namespace embed
+
+/// Writes helper/*.cjs into src/helper.blood, so the program carries its own Node helper.
+/// blood run tools/embed.blood
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            let names = [e.name.clone() for e in std.sys.Fs.list("helper")? if e.name.ends_with(".cjs")]
+            names.sort_by_key({ n => n.clone() })
+            let out = std.bytes.Bytes.new()
+            out.push_str("namespace bloodwork.helper\n\n/// Written by tools/embed.blood. Change helper/*.cjs, not this file.\npub struct File {\n    pub name: str\n    pub text: str\n}\n\npub fn files() -> Vec<File> {\n    [\n")
+            for name in names { out.push_str("        File { name: \"$name\", text: r####\"${std.sys.Fs.read_text("helper/$name")?}\"#### },\n") }
+            out.push_str("    ]\n}\n")
+            std.sys.write_text("src/helper.blood", out.to_str()?)?
+            0
+        } catch { _ => 1 }
+    }
+}

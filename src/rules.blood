@@ -1,0 +1,249 @@
+namespace bloodwork.rules
+
+/// A bug to plant: what to put in place of a node.
+pub struct Change {
+    pub rule: str
+    pub text: str
+    /// Whether the text needs brackets around it inside a larger expression.
+    pub loose: bool
+}
+
+const COMPARES: [(str, str, str); 8] = [
+    ("<", "<=", ">="), ("<=", "<", ">"), (">", ">=", "<="), (">=", ">", "<"),
+    ("==", "!=", ""), ("!=", "==", ""), ("===", "!==", ""), ("!==", "===", ""),
+]
+const SUMS: [(str, str); 5] = [("+", "-"), ("-", "+"), ("*", "/"), ("/", "*"), ("%", "*")]
+const LOGICS: [(str, str); 3] = [("&&", "||"), ("||", "&&"), ("??", "&&")]
+const ASSIGNS: [(str, str); 12] = [
+    ("+=", "-="), ("-=", "+="), ("*=", "/="), ("/=", "*="), ("%=", "*="), ("<<=", ">>="), (">>=", "<<="),
+    ("&=", "|="), ("|=", "&="), ("&&=", "||="), ("||=", "&&="), ("??=", "&&="),
+]
+const BOOLEANS: [str; 10] = ["!=", "!==", "&&", "<", "<=", "==", "===", ">", ">=", "||"]
+/// A call to the first becomes a call to the second. An empty second drops the call.
+const METHODS: [(str, str); 35] = [
+    ("charAt", ""), ("filter", ""), ("reverse", ""), ("slice", ""), ("sort", ""), ("substr", ""), ("substring", ""), ("trim", ""),
+    ("endsWith", "startsWith"), ("startsWith", "endsWith"), ("every", "some"), ("some", "every"),
+    ("toLocaleLowerCase", "toLocaleUpperCase"), ("toLocaleUpperCase", "toLocaleLowerCase"),
+    ("toLowerCase", "toUpperCase"), ("toUpperCase", "toLowerCase"), ("trimEnd", "trimStart"), ("trimStart", "trimEnd"),
+    ("min", "max"), ("max", "min"), ("setDate", "setTime"), ("setTime", "setDate"), ("setFullYear", "setMonth"), ("setMonth", "setFullYear"),
+    ("setHours", "setMinutes"), ("setMinutes", "setHours"), ("setSeconds", "setMilliseconds"), ("setMilliseconds", "setSeconds"),
+    ("setUTCDate", "setTime"), ("setUTCFullYear", "setUTCMonth"), ("setUTCMonth", "setUTCFullYear"),
+    ("setUTCHours", "setUTCMinutes"), ("setUTCMinutes", "setUTCHours"),
+    ("setUTCSeconds", "setUTCMilliseconds"), ("setUTCMilliseconds", "setUTCSeconds"),
+]
+const FILLER: str = "Stryker was here"
+
+fn other(text: str, pairs: [(str, str)]) -> Option<str> {
+    for (from, to) in pairs {
+        if from == text { return .Some(to.clone()) }
+    }
+    .None
+}
+
+fn put(mut out: Vec<Change>, rule: str, text: str, loose: bool) { out.push(Change { rule: rule.clone(), text: text.clone(), loose }) }
+
+/// The node's text with one part swapped.
+fn swapped(t: bloodwork.tree.Tree, n: u64, from: u64, to: u64, instead: str) -> str {
+    let node = t.nodes[n]
+    "${t.source[node.start..from]}$instead${t.source[to..node.end]}"
+}
+
+fn with_mark(t: bloodwork.tree.Tree, n: u64, mark: str) -> str { swapped(t, n, t.nodes[n].mark_start, t.nodes[n].mark_end, mark) }
+
+fn is_text(t: bloodwork.tree.Tree, n: u64) -> bool { t.nodes[n].kind is .Text | .Template }
+
+fn is_name(t: bloodwork.tree.Tree, n: u64, name: str) -> bool { t.nodes[n].kind is .Name && t.text(n) == name }
+
+/// Links of a call chain stay bare, so `a?.b` still stops the whole chain.
+pub fn stands_alone(t: bloodwork.tree.Tree, n: u64) -> bool {
+    t.nodes[n].kind is .Name | .Plain | .Member | .Call | .NonNull | .List | .Text | .Template | .Bool | .Regex
+}
+
+fn callee(t: bloodwork.tree.Tree, n: u64) -> u64 { t.kid(n, .Callee) ?? bloodwork.tree.NONE }
+
+fn sums(t: bloodwork.tree.Tree, n: u64, mut out: Vec<Change>) {
+    if !(t.nodes[n].kind is .Binary) { return }
+    let .Some(to) = other(t.mark(n), SUMS) else { return }
+    let kids = t.kids(n)
+    let near = if t.nodes[kids[0]].kind is .Binary { t.kids(kids[0])[1] } else { kids[0] }
+    if !is_text(t, kids[1]) && !is_text(t, near) { put(mut out, "ArithmeticOperator", with_mark(t, n, to), true) }
+}
+
+fn lists(t: bloodwork.tree.Tree, n: u64, mut out: Vec<Change>) {
+    let node = t.nodes[n]
+    if node.kind is .List { put(mut out, "ArrayDeclaration", if node.flag { "[]" } else { "[\"$FILLER\"]" }, false) }
+    if node.kind is .Call | .New && is_name(t, callee(t, n), "Array") {
+        let given = if t.kids(n).len() > 1 { "" } else { "[]" }
+        put(mut out, "ArrayDeclaration", if node.kind is .New { "new Array($given)" } else { "Array($given)" }, false)
+    }
+}
+
+fn arrows(t: bloodwork.tree.Tree, n: u64, mut out: Vec<Change>) {
+    if !(t.nodes[n].kind is .Arrow) { return }
+    let body = t.kid(n, .Body) ?? n
+    if !(t.nodes[body].kind is .Block) && !is_name(t, body, "undefined") { put(mut out, "ArrowFunction", "() => undefined", true) }
+}
+
+fn calls_super(t: bloodwork.tree.Tree, n: u64) -> bool {
+    for kid in t.kids(n) {
+        if (t.nodes[kid].kind is .Plain && t.nodes[kid].role is .Callee && t.text(kid) == "super") || calls_super(t, kid) { return true }
+    }
+    false
+}
+
+/// A class with fields to set must keep its call to `super`.
+fn must_stay(t: bloodwork.tree.Tree, block: u64) -> bool {
+    let method = t.nodes[block].parent
+    if method == bloodwork.tree.NONE || !(t.nodes[method].kind is .Method) || !t.nodes[method].flag { return false }
+    let sets = false
+    for kid in t.kids(method) { if t.nodes[kid].kind is .ParamField { sets = true } }
+    for kid in t.kids(t.nodes[method].parent) { if t.nodes[kid].kind is .Field && t.nodes[kid].flag { sets = true } }
+    sets && calls_super(t, block)
+}
+
+fn blocks(t: bloodwork.tree.Tree, n: u64, mut out: Vec<Change>) {
+    if t.nodes[n].kind is .Block && t.nodes[n].first != bloodwork.tree.NONE && !must_stay(t, n) { put(mut out, "BlockStatement", "{}", false) }
+}
+
+fn booleans(t: bloodwork.tree.Tree, n: u64, mut out: Vec<Change>) {
+    if t.nodes[n].kind is .Bool { put(mut out, "BooleanLiteral", if t.text(n) == "true" { "false" } else { "true" }, false) }
+    if t.nodes[n].kind is .Unary && t.mark(n) == "!" {
+        let kid = t.nodes[n].first
+        put(mut out, "BooleanLiteral", t.text(kid), !stands_alone(t, kid))
+    }
+}
+
+fn conditions(t: bloodwork.tree.Tree, n: u64, mut out: Vec<Change>) {
+    let rule = "ConditionalExpression"
+    let node = t.nodes[n]
+    let parent = if node.parent == bloodwork.tree.NONE { node } else { t.nodes[node.parent] }
+    if node.role is .Check {
+        if parent.kind is .If { put(mut out, rule, "true", false) }
+        put(mut out, rule, "false", false)
+    } else if node.kind is .Binary | .Logical && bloodwork.tokens.among(t.mark(n), BOOLEANS) {
+        let above = if parent.kind is .Logical { t.mark(node.parent) } else { "" }
+        if above != "||" { put(mut out, rule, "true", false) }
+        if above != "&&" { put(mut out, rule, "false", false) }
+    } else if node.kind is .For && !node.flag {
+        put(mut out, rule, swapped(t, n, node.mark_start, node.mark_end, "false;"), false)
+    } else if node.kind is .Case && node.flag {
+        put(mut out, rule, t.source[node.start..node.mark_end].clone(), false)
+    }
+}
+
+fn compares(t: bloodwork.tree.Tree, n: u64, mut out: Vec<Change>) {
+    if !(t.nodes[n].kind is .Binary) { return }
+    let mark = t.mark(n)
+    for (from, first, second) in COMPARES {
+        if from == mark {
+            put(mut out, "EqualityOperator", with_mark(t, n, first), true)
+            if !second.is_empty() { put(mut out, "EqualityOperator", with_mark(t, n, second), true) }
+        }
+    }
+}
+
+/// `a || b || c` with its last `||` changed must read `(a || b) && c`.
+fn grouped(t: bloodwork.tree.Tree, n: u64) -> str { if t.nodes[n].kind is .Logical { "(${t.text(n)})" } else { t.text(n) } }
+
+fn logics(t: bloodwork.tree.Tree, n: u64, mut out: Vec<Change>) {
+    if !(t.nodes[n].kind is .Logical) { return }
+    let .Some(to) = other(t.mark(n), LOGICS) else { return }
+    let node = t.nodes[n]
+    let left = t.nodes[node.first]
+    let right = t.nodes[node.last]
+    let before = t.source[left.end..node.mark_start]
+    let after = t.source[node.mark_end..right.start]
+    put(mut out, "LogicalOperator", "${t.source[node.start..left.start]}${grouped(t, node.first)}$before$to$after${grouped(t, node.last)}${t.source[right.end..node.end]}", true)
+}
+
+fn methods(t: bloodwork.tree.Tree, n: u64, mut out: Vec<Change>) {
+    if !(t.nodes[n].kind is .Call) { return }
+    let target = callee(t, n)
+    if !(t.nodes[target].kind is .Member) { return }
+    let property = t.kid(target, .Property) ?? target
+    let object = t.kid(target, .Object) ?? target
+    if !(t.nodes[property].kind is .Name) { return }
+    if other(t.text(property), METHODS) is .Some(to) {
+        if to.is_empty() {
+            put(mut out, "MethodExpression", t.text(object), !stands_alone(t, object))
+        } else {
+            put(mut out, "MethodExpression", swapped(t, n, t.nodes[property].start, t.nodes[property].end, to), false)
+        }
+    }
+}
+
+fn records(t: bloodwork.tree.Tree, n: u64, mut out: Vec<Change>) {
+    if t.nodes[n].kind is .Record && t.nodes[n].first != bloodwork.tree.NONE { put(mut out, "ObjectLiteral", "{}", false) }
+}
+
+/// Text that names something, such as a key or an import, is not a value to change.
+fn is_value(t: bloodwork.tree.Tree, n: u64) -> bool {
+    let parent = t.nodes[n].parent
+    if t.nodes[n].role is .Key || t.nodes[parent].kind is .Phrase { return false }
+    !(t.nodes[parent].kind is .Call && (is_name(t, callee(t, parent), "require") || is_name(t, callee(t, parent), "Symbol")))
+}
+
+fn texts(t: bloodwork.tree.Tree, n: u64, mut out: Vec<Change>) {
+    let node = t.nodes[n]
+    let empty = node.end - node.start == 2
+    if node.kind is .Template { put(mut out, "StringLiteral", if empty { "`$FILLER!`" } else { "``" }, false) }
+    if node.kind is .Text && is_value(t, n) { put(mut out, "StringLiteral", if empty { "\"$FILLER!\"" } else { "\"\"" }, false) }
+}
+
+fn unaries(t: bloodwork.tree.Tree, n: u64, mut out: Vec<Change>) {
+    let node = t.nodes[n]
+    if node.kind is .Unary {
+        match t.mark(n) {
+            "+" => put(mut out, "UnaryOperator", with_mark(t, n, "-"), true)
+            "-" => put(mut out, "UnaryOperator", with_mark(t, n, "+"), true)
+            "~" => put(mut out, "UnaryOperator", t.text(node.first), !stands_alone(t, node.first))
+            _ => {}
+        }
+    }
+    if node.kind is .Update { put(mut out, "UpdateOperator", with_mark(t, n, if t.mark(n) == "++" { "--" } else { "++" }), true) }
+}
+
+fn patterns(t: bloodwork.tree.Tree, n: u64, mut out: Vec<Change>) {
+    let text = t.text(n)
+    if t.nodes[n].kind is .Regex {
+        let close = text.len() - 1
+        while text.byte(close) != '/' { close -= 1 }
+        let flags = text[close + 1..text.len()].clone()
+        for changed in bloodwork.regex.changes(text[1..close], flags) { put(mut out, "Regex", "/$changed/$flags", false) }
+    }
+}
+
+fn links(t: bloodwork.tree.Tree, n: u64, mut out: Vec<Change>) {
+    let node = t.nodes[n]
+    if !(node.kind is .Member | .Call) || node.mark_end == node.mark_start { return }
+    let named = node.kind is .Member && !node.flag
+    put(mut out, "OptionalChaining", with_mark(t, n, if named { "." } else { "" }), false)
+}
+
+fn assigns(t: bloodwork.tree.Tree, n: u64, mut out: Vec<Change>) {
+    if !(t.nodes[n].kind is .Assign) { return }
+    let mark = t.mark(n)
+    let .Some(to) = other(mark, ASSIGNS) else { return }
+    if !is_text(t, t.nodes[n].last) || mark.len() == 3 { put(mut out, "AssignmentOperator", with_mark(t, n, to), true) }
+}
+
+/// Every bug for one node, in Stryker's order, so bug numbers match its report.
+pub fn changes(t: bloodwork.tree.Tree, n: u64) -> Vec<Change> {
+    let out: Vec<Change> = []
+    sums(t, n, mut out)
+    lists(t, n, mut out)
+    arrows(t, n, mut out)
+    blocks(t, n, mut out)
+    booleans(t, n, mut out)
+    conditions(t, n, mut out)
+    compares(t, n, mut out)
+    logics(t, n, mut out)
+    methods(t, n, mut out)
+    records(t, n, mut out)
+    texts(t, n, mut out)
+    unaries(t, n, mut out)
+    patterns(t, n, mut out)
+    links(t, n, mut out)
+    assigns(t, n, mut out)
+    out
+}

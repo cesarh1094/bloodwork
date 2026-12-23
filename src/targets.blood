@@ -1,0 +1,55 @@
+namespace bloodwork.targets
+
+/// A file to plant bugs in. No names means the whole file.
+pub struct Target {
+    pub file: str
+    pub names: Vec<str>
+    /// Someone named this very file.
+    pub asked: bool
+}
+
+/// Reads `src`, `src/money.ts` and `src/money.ts#total,round`.
+pub fn read(wanted: Vec<str>) -> Vec<Target> needs { std.sys.Fs } fails { std.sys.IoError, bloodwork.Problem } {
+    let out: Vec<Target> = []
+    for text in wanted {
+        let hash = text.find("#") ?? text.len()
+        let path = std.path.normalize(text[0..hash].clone())
+        let names: Vec<str> = if hash < text.len() { [n.clone() for n in text[hash + 1..text.len()].clone().split(",")] } else { [] }
+        if bloodwork.imports.is_folder(path) {
+            let files: Vec<str> = []
+            bloodwork.imports.files_in(if path == "." { "" } else { path }, false, mut files)?
+            for file in files { out.push(Target { file: file.clone(), names: [], asked: false }) }
+        } else if std.sys.Fs.exists(path) ?? false {
+            out.push(Target { file: path, names, asked: true })
+        } else {
+            fail bloodwork.Problem { message: "There is no $path" }
+        }
+    }
+    out
+}
+
+/// What a function, class, method, variable or call is known by. Others have no name.
+fn name_of(t: bloodwork.tree.Tree, n: u64) -> str {
+    let node = t.nodes[n]
+    match node.kind {
+        .Statement if node.mark_end > node.mark_start => t.mark(n)
+        .Method => t.text(node.first)
+        .Declarator => t.mark(node.first)
+        .Call => "${t.text(node.first)}()"
+        _ => ""
+    }
+}
+
+/// Finds the lines of each named part. A missing or repeated name stops the run.
+pub fn lines(t: bloodwork.tree.Tree, names: Vec<str>) -> Vec<bloodwork.plant.Lines> fails { bloodwork.tokens.Refused } {
+    if names.is_empty() { return [bloodwork.plant.Lines { from: 1, to: std.u64.MAX }] }
+    let starts = bloodwork.plant.line_starts(t.source)
+    let out: Vec<bloodwork.plant.Lines> = []
+    for name in names {
+        let found: Vec<u64> = [n for n in 0..t.nodes.len() if t.nodes[n].parent != bloodwork.tree.NONE && name_of(t, n) == name]
+        if found.len() != 1 { fail bloodwork.tokens.Refused { at: 0, want: "one part named $name, and found ${found.len()}" } }
+        let node = t.nodes[found[0]]
+        out.push(bloodwork.plant.Lines { from: bloodwork.plant.place(t.source, starts, node.start).line + 1, to: bloodwork.plant.place(t.source, starts, node.end).line + 1 })
+    }
+    out
+}

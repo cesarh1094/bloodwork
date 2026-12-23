@@ -1,0 +1,1322 @@
+namespace bloodwork.parse
+
+/// Reads TypeScript. Types are stepped over, and marked for removal.
+pub struct Reader {
+    priv tokens: Vec<bloodwork.tokens.Token>
+    priv at: u64
+    priv tree: bloodwork.tree.Tree
+    priv no_in: bool
+}
+
+const NONE: u64 = bloodwork.tree.NONE
+const ASSIGNS: [str; 13] = ["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "&&=", "||=", "??=", "**="]
+const MODIFIERS: [str; 13] = ["public", "private", "protected", "static", "readonly", "abstract", "override", "declare", "async", "get", "set", "accessor", "export"]
+const ERASED: [str; 7] = ["public", "private", "protected", "readonly", "abstract", "override", "declare"]
+const FIELD_WORDS: [str; 5] = ["public", "private", "protected", "readonly", "override"]
+const PLAIN: [str; 3] = ["null", "this", "super"]
+
+/// Past the end there is only the end.
+fn Reader.now(r: Reader) -> bloodwork.tokens.Token { r.peek(0) }
+
+fn Reader.at_end(r: Reader) -> bool { r.now().kind is .End }
+
+fn Reader.peek(r: Reader, ahead: u64) -> bloodwork.tokens.Token { r.tokens[std.num.min(r.at + ahead, r.tokens.len() - 1)] }
+
+fn Reader.reads(r: Reader, t: bloodwork.tokens.Token, text: str) -> bool {
+    !(t.kind is .Text) && r.tree.source[t.start..t.end] == text
+}
+
+fn Reader.sees(r: Reader, text: str) -> bool { r.reads(r.now(), text) }
+
+fn Reader.sees_next(r: Reader, ahead: u64, text: str) -> bool { r.reads(r.peek(ahead), text) }
+
+fn Reader.take(mut r: Reader, text: str) -> bool {
+    let found = r.sees(text)
+    if found { r.at += 1 }
+    found
+}
+
+fn Reader.refuse(r: Reader, want: str) -> bloodwork.tokens.Refused { bloodwork.tokens.Refused { at: r.now().start, want: want.clone() } }
+
+fn Reader.need(mut r: Reader, text: str) fails { bloodwork.tokens.Refused } {
+    if !r.take(text) { fail r.refuse(text) }
+}
+
+fn Reader.start(r: Reader) -> u64 { r.now().start }
+
+fn Reader.end(r: Reader) -> u64 { r.tokens[std.num.min(r.at, r.tokens.len()) - 1].end }
+
+fn Reader.make(mut r: Reader, kind: bloodwork.tree.Kind, start: u64) -> u64 {
+    r.tree.nodes.push(bloodwork.tree.Node {
+        kind
+        role: .Other
+        start
+        end: if r.at == 0 { start } else { std.num.max(start, r.end()) }
+        mark_start: 0
+        mark_end: 0
+        flag: false
+        parent: NONE
+        first: NONE
+        last: NONE
+        next: NONE
+    })
+    r.tree.nodes.len() - 1
+}
+
+fn Reader.adopt(mut r: Reader, parent: u64, kid: u64, role: bloodwork.tree.Role) {
+    r.tree.nodes[kid].parent = parent
+    r.tree.nodes[kid].role = role
+    if r.tree.nodes[parent].first == NONE {
+        r.tree.nodes[parent].first = kid
+    } else {
+        let last = r.tree.nodes[parent].last
+        r.tree.nodes[last].next = kid
+    }
+    r.tree.nodes[parent].last = kid
+}
+
+fn Reader.adopt_all(mut r: Reader, parent: u64, kids: Vec<u64>, role: bloodwork.tree.Role) {
+    for kid in kids { r.adopt(parent, kid, role) }
+}
+
+fn Reader.set_mark(mut r: Reader, n: u64, t: bloodwork.tokens.Token) {
+    r.tree.nodes[n].mark_start = t.start
+    r.tree.nodes[n].mark_end = t.end
+}
+
+/// Hides a node and everything inside it from the bug rules.
+fn Reader.hide(mut r: Reader, start: u64) -> u64 { r.make(.Opaque, start) }
+
+fn Reader.edit(mut r: Reader, start: u64, end: u64, text: str) { r.tree.edits.push(bloodwork.tree.Edit { start, end, text: text.clone() }) }
+
+/// Removes everything read since `start`.
+fn Reader.cut(mut r: Reader, start: u64) { r.edit(start, r.end(), "") }
+
+/// Removes a whole declaration that means nothing to JavaScript.
+fn Reader.erase(mut r: Reader, start: u64) -> u64 {
+    r.cut(start)
+    let n = r.hide(start)
+    r.tree.nodes[n].flag = true
+    n
+}
+
+fn Reader.optional(mut r: Reader) {
+    let start = r.start()
+    if r.take("?") || r.take("!") { r.cut(start) }
+}
+
+fn Reader.decorators(mut r: Reader) fails { bloodwork.tokens.Refused } {
+    while r.sees("@") {
+        let start = r.start()
+        r.at += 1
+        let _decorator = r.links(start, r.primary()?, true)?
+        r.tree.gaps.push(bloodwork.tree.Gap { at: start, decorator: true })
+    }
+}
+
+// Types
+
+fn Reader.type_list(mut r: Reader) fails { bloodwork.tokens.Refused } {
+    let start = r.start()
+    r.need("<")?
+    while !r.sees(">") {
+        if r.sees_next(1, "extends") || r.sees_next(1, "=") || r.sees_next(2, "extends") {
+            while !r.sees("extends") && !r.sees("=") && !r.at_end() { r.at += 1 }
+            if r.take("extends") { r.whole_type()? }
+            if r.take("=") { r.whole_type()? }
+        } else {
+            if (r.sees("const") || r.sees("in") || r.sees("out")) && r.peek(1).kind is .Word { r.at += 1 }
+            r.whole_type()?
+        }
+        if !r.take(",") { break }
+    }
+    r.need(">")?
+    r.cut(start)
+}
+
+fn Reader.simple_type(mut r: Reader) fails { bloodwork.tokens.Refused } {
+    let t = r.now()
+    if r.sees("keyof") || r.sees("unique") || r.sees("readonly") || r.sees("infer") || r.sees("asserts") {
+        if !(r.sees_next(1, ">") || r.sees_next(1, ",") || r.sees_next(1, ";") || r.sees_next(1, ")")) {
+            r.at += 1
+            r.simple_type()?
+            return
+        }
+    }
+    if r.sees("new") || (r.sees("abstract") && r.sees_next(1, "new")) {
+        while !r.sees("(") && !r.sees("<") && !r.at_end() { r.at += 1 }
+    }
+    if r.sees("<") { r.type_list()? }
+    if r.sees("(") {
+        r.at = r.now().mate + 1
+        if r.take("=>") {
+            r.returned_type()?
+            return
+        }
+    } else if r.sees("[") || r.sees("{") {
+        r.at = r.now().mate + 1
+    } else if t.kind is .Head {
+        while !(r.now().kind is .Tail) && !r.at_end() { r.at += 1 }
+        r.at += 1
+    } else if r.sees("-") {
+        r.at += 2
+    } else if t.kind is .Word | .Text | .Number | .Whole {
+        let _query = r.take("typeof")
+        let imported = r.sees("import")
+        r.at += 1
+        if imported {
+            if !r.sees("(") { fail r.refuse("(") }
+            r.at = r.now().mate + 1
+        }
+        while r.take(".") { r.at += 1 }
+        if r.sees("<") { r.type_list()? }
+    } else {
+        fail r.refuse("a type")
+    }
+    while r.sees("[") && !r.now().wrapped { r.at = r.now().mate + 1 }
+}
+
+/// Unions, intersections and `A extends B ? C : D`.
+fn Reader.whole_type(mut r: Reader) fails { bloodwork.tokens.Refused } {
+    let _first = r.take("|") || r.take("&")
+    r.simple_type()?
+    while r.take("|") || r.take("&") { r.simple_type()? }
+    if r.sees("extends") && !r.now().wrapped || (r.sees("extends") && !r.sees_next(1, "{")) {
+        r.at += 1
+        r.whole_type()?
+        r.need("?")?
+        r.whole_type()?
+        r.need(":")?
+        r.whole_type()?
+    }
+}
+
+fn Reader.returned_type(mut r: Reader) fails { bloodwork.tokens.Refused } {
+    r.whole_type()?
+    if r.sees("is") && !r.now().wrapped {
+        r.at += 1
+        r.whole_type()?
+    }
+}
+
+fn Reader.maybe_type(mut r: Reader) fails { bloodwork.tokens.Refused } {
+    let start = r.start()
+    if r.take(":") {
+        r.returned_type()?
+        r.cut(start)
+    }
+}
+
+/// Reads `<A, B>` before a call, or goes back when it was a comparison.
+fn Reader.type_arguments(mut r: Reader) -> bool {
+    let from = r.at
+    let edits = r.tree.edits.len()
+    let read = try {
+        r.type_list()?
+        true
+    } catch { bloodwork.tokens.Refused { .. } => false }
+    let called = read && (r.sees("(") || (r.now().kind is .Whole | .Head))
+    if !called {
+        r.at = from
+        r.tree.edits.truncate(edits)
+    }
+    called
+}
+
+// Expressions
+
+pub fn Reader.expression(mut r: Reader) -> u64 fails { bloodwork.tokens.Refused } {
+    let start = r.start()
+    let first = r.assignment()?
+    if !r.sees(",") { return first }
+    let parts: Vec<u64> = [first]
+    while r.take(",") { parts.push(r.assignment()?) }
+    let n = r.make(.Wrap, start)
+    r.adopt_all(n, parts, .Other)
+    n
+}
+
+fn Reader.arrow_ahead(mut r: Reader) -> bool {
+    let at = r.at
+    if r.sees("async") && !r.peek(1).wrapped && !r.sees_next(1, "=>") && !r.sees_next(1, "function") { at += 1 }
+    let t = r.tokens[at]
+    if t.kind is .Word { return r.reads(r.tokens[at + 1], "=>") }
+    if r.reads(t, "<") { return true }
+    if !r.reads(t, "(") { return false }
+    if r.reads(r.tokens[t.mate + 1], "=>") { return true }
+    r.reads(r.tokens[t.mate + 1], ":") && r.typed_arrow(t.mate + 1)
+}
+
+/// The line breaks in `text`. An arrow must stand on the line its parameters end on, so they move behind it.
+pub fn line_breaks(text: str) -> str {
+    let out = ""
+    for i in 0..text.len() { if text.byte(i) == '\n' { out.push("\n") } }
+    out
+}
+
+/// Whether a return type and an arrow start at `at`. Changes nothing.
+fn Reader.typed_arrow(mut r: Reader, at: u64) -> bool {
+    let from = r.at
+    let edits = r.tree.edits.len()
+    r.at = at
+    let found = try {
+        r.maybe_type()?
+        r.sees("=>")
+    } catch { bloodwork.tokens.Refused { .. } => false }
+    r.at = from
+    r.tree.edits.truncate(edits)
+    found
+}
+
+fn Reader.arrow(mut r: Reader) -> u64 fails { bloodwork.tokens.Refused } {
+    let start = r.start()
+    if r.sees("async") && !r.sees_next(1, "=>") { r.at += 1 }
+    if r.sees("<") { r.type_list()? }
+    let kids: Vec<u64> = []
+    if r.sees("(") {
+        kids = r.parameters()?
+        let edits = r.tree.edits.len()
+        r.maybe_type()?
+        if r.tree.edits.len() > edits {
+            let last = r.tree.edits.len() - 1
+            let breaks = line_breaks(r.tree.source[r.tree.edits[last].start..r.tree.edits[last].end])
+            r.tree.edits[last].lines = false
+            if r.sees("=>") { r.edit(r.now().end, r.now().end, breaks) }
+        }
+    } else {
+        r.at += 1
+    }
+    r.need("=>")?
+    let body = if r.sees("{") { r.block()? } else { r.assignment()? }
+    let n = r.make(.Arrow, start)
+    r.adopt_all(n, kids, .Other)
+    r.adopt(n, body, .Body)
+    n
+}
+
+/// `[a, b] = [b, a]`: the left side only looks like a list.
+fn Reader.as_pattern(mut r: Reader, n: u64) {
+    if r.tree.nodes[n].kind is .List | .Record {
+        r.tree.nodes[n].kind = .Pattern
+        for kid in r.tree.kids(n) {
+            r.as_pattern(kid)
+            for value in r.tree.kids(kid) { if r.tree.nodes[kid].kind is .Entry | .Part { r.as_pattern(value) } }
+        }
+    }
+}
+
+fn Reader.assignment(mut r: Reader) -> u64 fails { bloodwork.tokens.Refused } {
+    let start = r.start()
+    if r.arrow_ahead() { return r.arrow()? }
+    if r.sees("yield") {
+        r.at += 1
+        let kids: Vec<u64> = []
+        let ends = r.now().wrapped || r.sees(")") || r.sees("]") || r.sees("}") || r.sees(",") || r.sees(";") || r.sees(":") || r.now().kind is .Tail | .Middle
+        if !ends {
+            let _all = r.take("*")
+            kids.push(r.assignment()?)
+        }
+        let n = r.make(.Wrap, start)
+        r.adopt_all(n, kids, .Other)
+        return n
+    }
+    let left = r.binary(0)?
+    if r.sees("?") {
+        r.at += 1
+        let no_in = r.no_in
+        r.no_in = false
+        let yes = r.assignment()?
+        r.no_in = no_in
+        r.need(":")?
+        let no = r.assignment()?
+        let n = r.make(.Choice, start)
+        r.adopt(n, left, .Other)
+        r.adopt(n, yes, .Other)
+        r.adopt(n, no, .Other)
+        return n
+    }
+    let op = r.now()
+    if op.kind is .Mark && (bloodwork.tokens.among(r.tree.source[op.start..op.end], ASSIGNS)) {
+        r.at += 1
+        if r.reads(op, "=") { r.as_pattern(left) }
+        let right = r.assignment()?
+        let n = r.make(.Assign, start)
+        r.set_mark(n, op)
+        r.adopt(n, left, .Left)
+        r.adopt(n, right, .Other)
+        return n
+    }
+    left
+}
+
+/// `>`, `>=`, `>>` and `>>>` arrive as single marks. Joins them when they touch.
+fn Reader.operator(r: Reader) -> (bloodwork.tokens.Token, u64) {
+    let op = r.now()
+    let count: u64 = 1
+    if op.kind is .Mark && r.reads(op, ">") {
+        while count < 4 && r.peek(count).start == op.end && (r.sees_next(count, ">") || r.sees_next(count, "=")) {
+            op.end = r.peek(count).end
+            count += 1
+        }
+    }
+    (op, count)
+}
+
+fn strength(op: str) -> u64 {
+    match op {
+        "??" => 1
+        "||" => 2
+        "&&" => 3
+        "|" => 4
+        "^" => 5
+        "&" => 6
+        "==" | "!=" | "===" | "!==" => 7
+        "<" | ">" | "<=" | ">=" | "in" | "instanceof" | "as" | "satisfies" => 8
+        "<<" | ">>" | ">>>" => 9
+        "+" | "-" => 10
+        "*" | "/" | "%" => 11
+        "**" => 12
+        _ => 0
+    }
+}
+
+fn Reader.binary(mut r: Reader, above: u64) -> u64 fails { bloodwork.tokens.Refused } {
+    let start = r.start()
+    let left = r.unary()?
+    loop {
+        let (op, count) = r.operator()
+        if !(op.kind is .Mark | .Word) { break }
+        let text = r.tree.source[op.start..op.end].clone()
+        let power = strength(text)
+        if power <= above || (text == "in" && r.no_in) { break }
+        if text == "as" || text == "satisfies" {
+            if op.wrapped { break }
+            r.at += 1
+            if !r.take("const") { r.whole_type()? }
+            r.cut(op.start)
+            if text == "as" {
+                let n = r.hide(start)
+                r.adopt(n, left, .Other)
+                left = n
+            } else {
+                let n = r.make(.Wrap, start)
+                r.adopt(n, left, .Other)
+                left = n
+            }
+            continue
+        }
+        r.at += count
+        let right = r.binary(if text == "**" { power - 1 } else { power })?
+        let n = r.make(if power <= 3 { .Logical } else { .Binary }, start)
+        r.set_mark(n, op)
+        r.adopt(n, left, .Left)
+        r.adopt(n, right, .Other)
+        left = n
+    }
+    left
+}
+
+fn Reader.unary(mut r: Reader) -> u64 fails { bloodwork.tokens.Refused } {
+    let op = r.now()
+    let text = r.tree.source[op.start..op.end].clone()
+    let kind: Option<bloodwork.tree.Kind> = match text {
+        "!" | "~" | "+" | "-" | "typeof" | "void" | "delete" => .Some(.Unary)
+        "++" | "--" => .Some(.Update)
+        "await" => .Some(.Wrap)
+        _ => .None
+    }
+    if op.kind is .Mark | .Word && kind is .Some(k) {
+        r.at += 1
+        let kid = r.unary()?
+        let n = r.make(k, op.start)
+        r.set_mark(n, op)
+        r.adopt(n, kid, .Other)
+        return n
+    }
+    let value = r.chain()?
+    if (r.sees("++") || r.sees("--")) && !r.now().wrapped {
+        let after = r.now()
+        r.at += 1
+        let n = r.make(.Update, op.start)
+        r.set_mark(n, after)
+        r.tree.nodes[n].flag = true
+        r.adopt(n, value, .Other)
+        return n
+    }
+    value
+}
+
+fn Reader.arguments(mut r: Reader) -> Vec<u64> fails { bloodwork.tokens.Refused } {
+    r.need("(")?
+    let out: Vec<u64> = []
+    while !r.sees(")") {
+        out.push(r.element()?)
+        if !r.take(",") { break }
+    }
+    r.need(")")?
+    out
+}
+
+/// One item of a list or a call, which may be `...items`.
+fn Reader.element(mut r: Reader) -> u64 fails { bloodwork.tokens.Refused } {
+    let start = r.start()
+    let no_in = r.no_in
+    r.no_in = false
+    let spread = r.take("...")
+    let value = r.assignment()?
+    r.no_in = no_in
+    if !spread { return value }
+    let n = r.make(.Part, start)
+    r.adopt(n, value, .Other)
+    n
+}
+
+fn Reader.chain(mut r: Reader) -> u64 fails { bloodwork.tokens.Refused } {
+    let start = r.start()
+    if r.sees("new") && !r.sees_next(1, ".") {
+        r.at += 1
+        let target = r.links(r.start(), r.primary()?, false)?
+        if r.sees("<") { let _typed = r.type_arguments() }
+        let given: Vec<u64> = if r.sees("(") { r.arguments()? } else { [] }
+        let n = r.make(.New, start)
+        r.adopt(n, target, .Callee)
+        r.adopt_all(n, given, .Argument)
+        return r.links(start, n, true)?
+    }
+    r.links(start, r.primary()?, true)?
+}
+
+fn Reader.links(mut r: Reader, start: u64, base: u64, calls: bool) -> u64 fails { bloodwork.tokens.Refused } {
+    let left = base
+    loop {
+        let link = r.now()
+        let maybe = calls && r.take("?.")
+        if r.sees("(") && calls || (r.sees("<") && calls && r.type_arguments() && r.sees("(")) {
+            let given = r.arguments()?
+            let n = r.make(.Call, start)
+            if maybe { r.set_mark(n, link) }
+            r.adopt(n, left, .Callee)
+            r.adopt_all(n, given, .Argument)
+            left = n
+        } else if r.sees("[") {
+            r.at += 1
+            let no_in = r.no_in
+            r.no_in = false
+            let key = r.expression()?
+            r.no_in = no_in
+            r.need("]")?
+            let n = r.make(.Member, start)
+            if maybe { r.set_mark(n, link) }
+            r.tree.nodes[n].flag = true
+            r.adopt(n, left, .Object)
+            r.adopt(n, key, .Property)
+            left = n
+        } else if maybe || r.take(".") {
+            let _private = r.take("#")
+            let at = r.start()
+            if !(r.now().kind is .Word) { fail r.refuse("a property name") }
+            r.at += 1
+            let key = r.make(.Name, at)
+            let n = r.make(.Member, start)
+            if maybe { r.set_mark(n, link) }
+            r.adopt(n, left, .Object)
+            r.adopt(n, key, .Property)
+            left = n
+        } else if r.sees("!") && !link.wrapped {
+            r.at += 1
+            r.cut(link.start)
+            let n = r.make(.NonNull, start)
+            r.adopt(n, left, .Object)
+            left = n
+        } else if r.now().kind is .Whole | .Head {
+            let quasi = r.template()?
+            let n = r.make(.Tagged, start)
+            r.adopt(n, left, .Other)
+            r.adopt(n, quasi, .Other)
+            left = n
+        } else {
+            break
+        }
+    }
+    left
+}
+
+fn Reader.template(mut r: Reader) -> u64 fails { bloodwork.tokens.Refused } {
+    let start = r.start()
+    let kids: Vec<u64> = []
+    if r.now().kind is .Head {
+        while !(r.now().kind is .Tail) {
+            r.at += 1
+            kids.push(r.expression()?)
+            if !(r.now().kind is .Middle | .Tail) { fail r.refuse("the end of a template value") }
+        }
+    }
+    r.at += 1
+    let n = r.make(.Template, start)
+    r.adopt_all(n, kids, .Other)
+    n
+}
+
+fn Reader.primary(mut r: Reader) -> u64 fails { bloodwork.tokens.Refused } {
+    let t = r.now()
+    match t.kind {
+        .Number | .Text | .Regex => {
+            r.at += 1
+            return r.make(if t.kind is .Number { .Plain } else if t.kind is .Text { .Text } else { .Regex }, t.start)
+        }
+        .Whole | .Head => return r.template()?
+        .End | .Middle | .Tail => fail r.refuse("a value")
+        .Mark => {
+            if r.sees("(") {
+                r.at += 1
+                let no_in = r.no_in
+                r.no_in = false
+                let inside = r.expression()?
+                r.no_in = no_in
+                r.need(")")?
+                return inside
+            }
+            if r.sees("[") { return r.list()? }
+            if r.sees("{") { return r.record()? }
+            if r.sees("#") {
+                r.at += 2
+                return r.make(.Name, t.start)
+            }
+            fail r.refuse("a value")
+        }
+        .Word => {}
+    }
+    if r.sees("function") || (r.sees("async") && r.sees_next(1, "function") && !r.peek(1).wrapped) { return r.function(.Function)? }
+    if r.sees("class") { return r.class(.Class)? }
+    if r.sees("import") && r.sees_next(1, "(") {
+        r.at += 1
+        let given = r.arguments()?
+        let n = r.make(.Wrap, t.start)
+        r.set_mark(n, t)
+        r.adopt_all(n, given, .Argument)
+        return n
+    }
+    let text = r.tree.source[t.start..t.end].clone()
+    r.at += 1
+    if (text == "import" || text == "new") && r.take(".") {
+        r.at += 1
+        return r.make(.Plain, t.start)
+    }
+    let kind: bloodwork.tree.Kind = if text == "true" || text == "false" { .Bool } else if bloodwork.tokens.among(text, PLAIN) { .Plain } else { .Name }
+    r.make(kind, t.start)
+}
+
+fn Reader.list(mut r: Reader) -> u64 fails { bloodwork.tokens.Refused } {
+    let start = r.start()
+    r.need("[")?
+    let kids: Vec<u64> = []
+    let holes = false
+    while !r.sees("]") {
+        if r.take(",") {
+            holes = true
+            continue
+        }
+        kids.push(r.element()?)
+        if !r.sees("]") { r.need(",")? }
+    }
+    r.need("]")?
+    let n = r.make(.List, start)
+    r.tree.nodes[n].flag = holes || !kids.is_empty()
+    r.adopt_all(n, kids, .Other)
+    n
+}
+
+/// A property name. Only text and `[computed]` names matter to the bug rules.
+fn Reader.key(mut r: Reader) -> u64 fails { bloodwork.tokens.Refused } {
+    let t = r.now()
+    if r.take("[") {
+        let inside = r.assignment()?
+        r.need("]")?
+        return inside
+    }
+    let _private = r.take("#")
+    if !(r.now().kind is .Word | .Text | .Number) { fail r.refuse("a property name") }
+    r.at += 1
+    r.make(if t.kind is .Text { .Text } else if t.kind is .Number { .Plain } else { .Name }, t.start)
+}
+
+/// Whether the word here changes the member after it, and is not the member's own name.
+fn Reader.modifies(r: Reader) -> bool {
+    let next = r.peek(1)
+    r.now().kind is .Word && bloodwork.tokens.among(r.tree.source[r.now().start..r.now().end], MODIFIERS) &&
+        (next.kind is .Word | .Text | .Number || r.sees_next(1, "[") || r.sees_next(1, "*") || r.sees_next(1, "#") || r.sees_next(1, "{"))
+}
+
+/// Steps over the words before a member, and removes TypeScript's own. Says whether they make a parameter a field.
+fn Reader.modifiers(mut r: Reader) -> bool {
+    let field = false
+    while r.modifies() {
+        let word = r.tree.source[r.now().start..r.now().end].clone()
+        let start = r.start()
+        r.at += 1
+        if bloodwork.tokens.among(word, ERASED) { r.cut(start) }
+        if bloodwork.tokens.among(word, FIELD_WORDS) { field = true }
+    }
+    field
+}
+
+fn Reader.record(mut r: Reader) -> u64 fails { bloodwork.tokens.Refused } {
+    let start = r.start()
+    r.need("{")?
+    let no_in = r.no_in
+    r.no_in = false
+    let kids: Vec<u64> = []
+    while !r.sees("}") {
+        kids.push(r.entry()?)
+        if !r.take(",") { break }
+    }
+    r.need("}")?
+    r.no_in = no_in
+    let n = r.make(.Record, start)
+    r.adopt_all(n, kids, .Other)
+    n
+}
+
+fn Reader.entry(mut r: Reader) -> u64 fails { bloodwork.tokens.Refused } {
+    let start = r.start()
+    if r.sees("...") { return r.element()? }
+    while r.modifies() { r.at += 1 }
+    let _generator = r.take("*")
+    let computed = r.sees("[")
+    let key = r.key()?
+    if r.sees("(") || r.sees("<") { return r.method(start, key)? }
+    let value: Option<u64> = if r.take(":") || r.take("=") { .Some(r.assignment()?) } else { .None }
+    let n = r.make(.Entry, start)
+    r.adopt(n, key, if computed { .Other } else { .Key })
+    if value is .Some(v) { r.adopt(n, v, .Other) }
+    n
+}
+
+fn Reader.method(mut r: Reader, start: u64, key: u64) -> u64 fails { bloodwork.tokens.Refused } {
+    if r.sees("<") { r.type_list()? }
+    let params = r.parameters()?
+    r.maybe_type()?
+    if !r.sees("{") {
+        r.end_statement()?
+        return r.erase(start)
+    }
+    let body = r.block()?
+    let n = r.make(.Method, start)
+    r.adopt(n, key, .Key)
+    r.adopt_all(n, params, .Other)
+    r.adopt(n, body, .Body)
+    n
+}
+
+// Functions and classes
+
+fn Reader.parameters(mut r: Reader) -> Vec<u64> fails { bloodwork.tokens.Refused } {
+    r.need("(")?
+    let out: Vec<u64> = []
+    while !r.sees(")") {
+        let start = r.start()
+        r.decorators()?
+        if r.sees("this") {
+            r.at += 1
+            r.maybe_type()?
+            let _more = r.take(",")
+            r.cut(start)
+            continue
+        }
+        let field = r.modifiers()
+        let target = r.binding()?
+        if field {
+            let n = r.make(.ParamField, start)
+            r.adopt(n, target, .Other)
+            target = n
+        }
+        out.push(target)
+        if !r.take(",") { break }
+    }
+    r.need(")")?
+    out
+}
+
+/// A name or a pattern, with its type and its default.
+fn Reader.binding(mut r: Reader) -> u64 fails { bloodwork.tokens.Refused } {
+    let start = r.start()
+    let _rest = r.take("...")
+    let name = r.now()
+    let kids: Vec<u64> = []
+    if r.take("{") {
+        while !r.sees("}") {
+            let from = r.start()
+            if r.sees("...") {
+                kids.push(r.binding()?)
+            } else {
+                let computed = r.sees("[")
+                let key = r.key()?
+                let value: Option<u64> = if r.take(":") { .Some(r.binding()?) } else if r.take("=") { .Some(r.assignment()?) } else { .None }
+                let n = r.make(.Entry, from)
+                r.adopt(n, key, if computed { .Other } else { .Key })
+                if value is .Some(v) { r.adopt(n, v, .Other) }
+                kids.push(n)
+            }
+            if !r.take(",") { break }
+        }
+        r.need("}")?
+    } else if r.take("[") {
+        while !r.sees("]") {
+            if r.take(",") { continue }
+            kids.push(r.binding()?)
+            if !r.sees("]") { r.need(",")? }
+        }
+        r.need("]")?
+    } else {
+        if !(r.now().kind is .Word) { fail r.refuse("a name") }
+        r.at += 1
+    }
+    r.optional()
+    r.maybe_type()?
+    if r.take("=") { kids.push(r.assignment()?) }
+    let n = r.make(.Pattern, start)
+    if name.kind is .Word { r.set_mark(n, name) }
+    r.tree.nodes[n].flag = true
+    r.adopt_all(n, kids, .Other)
+    n
+}
+
+fn Reader.function(mut r: Reader, kind: bloodwork.tree.Kind) -> u64 fails { bloodwork.tokens.Refused } {
+    let start = r.start()
+    let _async = r.take("async")
+    r.need("function")?
+    let _generator = r.take("*")
+    let name = r.start()
+    if r.now().kind is .Word { r.at += 1 }
+    let named = r.end()
+    if r.sees("<") { r.type_list()? }
+    let params = r.parameters()?
+    r.maybe_type()?
+    if !r.sees("{") {
+        r.end_statement()?
+        return r.erase(start)
+    }
+    let body = r.block()?
+    let n = r.make(kind, start)
+    r.tree.nodes[n].mark_start = name
+    r.tree.nodes[n].mark_end = std.num.max(name, named)
+    r.adopt_all(n, params, .Other)
+    r.adopt(n, body, .Body)
+    n
+}
+
+fn Reader.class(mut r: Reader, kind: bloodwork.tree.Kind) -> u64 fails { bloodwork.tokens.Refused } {
+    let start = r.start()
+    let kids: Vec<u64> = []
+    if r.take("abstract") { r.cut(start) }
+    r.need("class")?
+    let name = r.end()
+    let named = name
+    if r.now().kind is .Word && !r.sees("extends") && !r.sees("implements") {
+        name = r.start()
+        r.at += 1
+        named = r.end()
+    }
+    if r.sees("<") { r.type_list()? }
+    if r.take("extends") {
+        kids.push(r.links(r.start(), r.primary()?, true)?)
+        if r.sees("<") { r.type_list()? }
+    }
+    let promise = r.start()
+    if r.take("implements") {
+        r.whole_type()?
+        while r.take(",") { r.whole_type()? }
+        r.cut(promise)
+    }
+    r.need("{")?
+    while !r.sees("}") {
+        if r.take(";") { continue }
+        kids.push(r.member()?)
+    }
+    r.need("}")?
+    let n = r.make(kind, start)
+    r.tree.nodes[n].mark_start = name
+    r.tree.nodes[n].mark_end = named
+    r.adopt_all(n, kids, .Other)
+    n
+}
+
+fn Reader.member(mut r: Reader) -> u64 fails { bloodwork.tokens.Refused } {
+    let start = r.start()
+    r.decorators()?
+    if r.sees("static") && r.sees_next(1, "{") {
+        r.at += 1
+        return r.block()?
+    }
+    let _field = r.modifiers()
+    let _generator = r.take("*")
+    if r.sees("[") && r.reads(r.tokens[r.now().mate + 1], ":") && r.sees_next(2, ":") {
+        r.at = r.now().mate + 1
+        r.maybe_type()?
+        r.end_statement()?
+        return r.erase(start)
+    }
+    let private_name = r.sees("#")
+    let computed = r.sees("[")
+    let constructor = r.sees("constructor")
+    let key = r.key()?
+    r.optional()
+    if r.sees("(") || r.sees("<") {
+        let n = r.method(start, key)?
+        r.tree.nodes[n].flag = constructor
+        return n
+    }
+    r.maybe_type()?
+    let value: Option<u64> = if r.take("=") { .Some(r.assignment()?) } else { .None }
+    r.end_statement()?
+    if value is .None && !private_name { r.cut(start) }
+    let n = r.make(.Field, start)
+    r.adopt(n, key, if computed { .Other } else { .Key })
+    if value is .Some(v) {
+        r.tree.nodes[n].flag = true
+        r.adopt(n, v, .Other)
+    }
+    n
+}
+
+// Statements
+
+fn Reader.end_statement(mut r: Reader) fails { bloodwork.tokens.Refused } {
+    if r.take(";") { return }
+    if !r.sees("}") && !r.now().wrapped { fail r.refuse("the end of this statement") }
+    r.edit(r.end(), r.end(), ";")
+}
+
+fn Reader.block(mut r: Reader) -> u64 fails { bloodwork.tokens.Refused } {
+    let start = r.start()
+    r.need("{")?
+    let no_in = r.no_in
+    r.no_in = false
+    let kids: Vec<u64> = []
+    while !r.sees("}") { kids.push(r.statement()?) }
+    r.need("}")?
+    r.no_in = no_in
+    let n = r.make(.Block, start)
+    r.adopt_all(n, kids, .Other)
+    n
+}
+
+fn Reader.variables(mut r: Reader) -> Vec<u64> fails { bloodwork.tokens.Refused } {
+    let out: Vec<u64> = []
+    loop {
+        let start = r.start()
+        let target = r.binding()?
+        let n = r.make(.Declarator, start)
+        r.adopt(n, target, .Left)
+        out.push(n)
+        if !r.take(",") { break }
+    }
+    out
+}
+
+fn Reader.declares(r: Reader) -> bool {
+    let word = r.now().kind is .Word
+    let next = r.peek(1)
+    word && (r.sees("var") || r.sees("const") || (r.sees("let") && (next.kind is .Word || r.sees_next(1, "{") || r.sees_next(1, "["))))
+}
+
+fn Reader.for_loop(mut r: Reader) -> u64 fails { bloodwork.tokens.Refused } {
+    let start = r.start()
+    r.need("for")?
+    let _await = r.take("await")
+    r.need("(")?
+    let from = r.start()
+    let kids: Vec<u64> = []
+    r.no_in = true
+    if r.declares() {
+        r.at += 1
+        let targets = r.variables()?
+        let n = r.make(.Statement, from)
+        r.adopt_all(n, targets, .Other)
+        kids.push(n)
+    } else if !r.sees(";") {
+        kids.push(r.expression()?)
+    }
+    r.no_in = false
+    if r.take("of") || r.take("in") {
+        r.as_pattern(kids[0])
+        kids.push(r.expression()?)
+        r.need(")")?
+        kids.push(r.statement()?)
+        let n = r.make(.Statement, start)
+        r.adopt_all(n, kids, .Other)
+        return n
+    }
+    r.need(";")?
+    let check: Option<u64> = if r.sees(";") { .None } else { .Some(r.expression()?) }
+    let gap = r.now()
+    r.need(";")?
+    let step: Option<u64> = if r.sees(")") { .None } else { .Some(r.expression()?) }
+    r.need(")")?
+    let body = r.statement()?
+    let n = r.make(.For, start)
+    r.adopt_all(n, kids, .Other)
+    if check is .Some(c) {
+        r.tree.nodes[n].flag = true
+        r.adopt(n, c, .Check)
+    }
+    r.set_mark(n, gap)
+    if step is .Some(s) { r.adopt(n, s, .Other) }
+    r.adopt(n, body, .Body)
+    n
+}
+
+fn Reader.switch(mut r: Reader) -> u64 fails { bloodwork.tokens.Refused } {
+    let start = r.start()
+    r.need("switch")?
+    r.need("(")?
+    let kids: Vec<u64> = [r.expression()?]
+    r.need(")")?
+    r.need("{")?
+    while !r.sees("}") {
+        let from = r.start()
+        let check: Option<u64> = if r.take("default") {
+            .None
+        } else {
+            r.need("case")?
+            .Some(r.expression()?)
+        }
+        let colon = r.now()
+        r.need(":")?
+        let body: Vec<u64> = []
+        while !r.sees("case") && !r.sees("default") && !r.sees("}") { body.push(r.statement()?) }
+        let n = r.make(.Case, from)
+        r.set_mark(n, colon)
+        r.tree.nodes[n].flag = !body.is_empty()
+        if check is .Some(c) { r.adopt(n, c, .Other) }
+        r.adopt_all(n, body, .Body)
+        kids.push(n)
+    }
+    r.need("}")?
+    let n = r.make(.Statement, start)
+    r.adopt_all(n, kids, .Other)
+    n
+}
+
+/// Steps over `{ .. }` or up to the end of the statement.
+fn Reader.skip_declaration(mut r: Reader) -> u64 {
+    let start = r.start()
+    while !r.sees("{") && !r.sees(";") && !(r.now().kind is .End) { r.at = std.num.max(r.at, r.now().mate) + 1 }
+    if r.sees("{") { r.at = r.now().mate + 1 }
+    r.erase(start)
+}
+
+fn Reader.enumeration(mut r: Reader) -> u64 fails { bloodwork.tokens.Refused } {
+    let start = r.start()
+    let _const = r.take("const")
+    r.need("enum")?
+    let label = r.now()
+    r.at += 1
+    r.need("{")?
+    let body = r.end()
+    let members: Vec<bloodwork.tree.Member> = []
+    let values: Vec<u64> = []
+    while !r.sees("}") {
+        let key = r.now()
+        r.at += 1
+        let value = NONE
+        if r.take("=") {
+            value = r.assignment()?
+            values.push(value)
+        }
+        let name = r.tree.source[key.start..key.end].clone()
+        if key.kind is .Text { name = name[1..name.len() - 1].clone() }
+        members.push(bloodwork.tree.Member { name, start: key.start, end: r.end(), value })
+        let comma = r.start()
+        if !r.take(",") { break }
+        r.cut(comma)
+    }
+    let close = r.start()
+    r.need("}")?
+    let n = r.hide(start)
+    r.set_mark(n, label)
+    r.adopt_all(n, values, .Other)
+    r.tree.enums.push(bloodwork.tree.Enum { node: n, name: r.tree.mark(n), start, body, close, members })
+    n
+}
+
+/// `namespace A { .. }` goes when it holds only types.
+fn Reader.namespace(mut r: Reader) -> u64 {
+    let from = r.at
+    let n = r.skip_declaration()
+    for i in from..r.at {
+        let t = r.tokens[i]
+        if t.kind is .Word && bloodwork.tokens.among(r.tree.source[t.start..t.end], ["const", "let", "var", "function", "class", "enum"]) {
+            r.tree.gaps.push(bloodwork.tree.Gap { at: r.tokens[from].start, decorator: false })
+            break
+        }
+    }
+    n
+}
+
+/// `{ a, b as c, type D }`. Types are left out.
+fn Reader.bindings(mut r: Reader) -> Vec<bloodwork.tree.Binding> fails { bloodwork.tokens.Refused } {
+    let out: Vec<bloodwork.tree.Binding> = []
+    r.need("{")?
+    while !r.sees("}") {
+        let is_type = r.sees("type") && !(r.sees_next(1, ",") || r.sees_next(1, "}") || (r.sees_next(1, "as") && !r.sees_next(2, "as") && !(r.sees_next(2, ",") || r.sees_next(2, "}"))))
+        if is_type { r.at += 1 }
+        let outer = r.word()?
+        let inner = if r.take("as") { r.word()? } else { outer.clone() }
+        if !is_type { out.push(bloodwork.tree.Binding { outer, inner }) }
+        if !r.take(",") { break }
+    }
+    r.need("}")?
+    out
+}
+
+fn Reader.word(mut r: Reader) -> str fails { bloodwork.tokens.Refused } {
+    let t = r.now()
+    if !(t.kind is .Word) { fail r.refuse("a name") }
+    r.at += 1
+    r.tree.source[t.start..t.end].clone()
+}
+
+/// The text after `from`, with its quotes. Steps over `with { type: "json" }`.
+fn Reader.origin(mut r: Reader) -> str fails { bloodwork.tokens.Refused } {
+    let t = r.now()
+    if !(t.kind is .Text) { fail r.refuse("the name of a module") }
+    r.at += 1
+    if (r.sees("with") || r.sees("assert")) && r.sees_next(1, "{") { r.at = r.peek(1).mate + 1 }
+    r.tree.source[t.start..t.end].clone()
+}
+
+fn Reader.import(mut r: Reader) -> u64 fails { bloodwork.tokens.Refused } {
+    let start = r.start()
+    r.tree.module = true
+    r.need("import")?
+    let found = bloodwork.tree.Import { start, end: 0, from: "", star: "", required: "", names: [], bare: false }
+    let is_type = r.sees("type") && !r.sees_next(1, "from") && !r.sees_next(1, ",") && !r.sees_next(1, "=")
+    if is_type { r.at += 1 }
+    if r.now().kind is .Text {
+        found.bare = true
+    } else {
+        if r.now().kind is .Word {
+            let name = r.word()?
+            if r.take("=") {
+                if !r.sees("require") { fail r.refuse("require()") }
+                r.at += 2
+                found.required = name
+            } else {
+                found.names.push(bloodwork.tree.Binding { outer: "default", inner: name })
+                let _more = r.take(",")
+            }
+        }
+        if r.take("*") {
+            r.need("as")?
+            found.star = r.word()?
+        } else if r.sees("{") {
+            for each in r.bindings()? { found.names.push(bloodwork.tree.Binding { outer: each.outer.clone(), inner: each.inner.clone() }) }
+        }
+        if found.required.is_empty() { r.need("from")? }
+    }
+    found.from = r.origin()?
+    if !found.required.is_empty() { r.need(")")? }
+    r.end_statement()?
+    if is_type { return r.erase(start) }
+    found.end = r.end()
+    r.tree.imports.push(move found)
+    r.hide(start)
+}
+
+fn Reader.export(mut r: Reader) -> u64 fails { bloodwork.tokens.Refused } {
+    let start = r.start()
+    r.tree.module = true
+    r.need("export")?
+    let is_type = r.sees("type") && (r.sees_next(1, "{") || r.sees_next(1, "*"))
+    if is_type { r.at += 1 }
+    let found = bloodwork.tree.Export { kind: .Listed, start, end: 0, kid: NONE, kid_start: 0, from: "", star: "", names: [] }
+    if r.sees("{") || r.sees("*") {
+        if r.take("*") {
+            found.kind = .Everything
+            if r.take("as") { found.star = r.word()? }
+        } else {
+            found.names = r.bindings()?
+        }
+        if r.take("from") { found.from = r.origin()? }
+        r.end_statement()?
+        if is_type { return r.erase(start) }
+        found.end = r.end()
+        r.tree.exports.push(move found)
+        return r.hide(start)
+    }
+    let is_default = r.take("default")
+    let assigned = !is_default && r.take("=")
+    found.kid_start = r.start()
+    let kid = if (is_default && !r.sees("function") && !(r.sees("async") && r.sees_next(1, "function")) && !r.sees("class") && !(r.sees("abstract") && r.sees_next(1, "class")) && !(r.sees("interface") && r.peek(1).kind is .Word)) || assigned {
+        let value = r.assignment()?
+        r.end_statement()?
+        value
+    } else {
+        if !(r.now().kind is .Word | .Mark) { fail r.refuse("something to export") }
+        r.statement()?
+    }
+    let n = r.make(.Statement, start)
+    r.adopt(n, kid, .Other)
+    if r.tree.nodes[kid].kind is .Opaque && r.tree.nodes[kid].flag {
+        r.cut(start)
+    } else {
+        found.kind = if is_default { .Default } else if assigned { .Assigned } else { .Declared }
+        found.kid = kid
+        found.end = r.end()
+        r.tree.exports.push(move found)
+    }
+    n
+}
+
+/// The statements that begin with a word of their own. None when the word is a plain name here.
+fn Reader.worded(mut r: Reader) -> Option<u64> fails { bloodwork.tokens.Refused } {
+    let start = r.start()
+    let next = r.peek(1)
+    let named = next.kind is .Word && !next.wrapped
+    if r.declares() {
+        if r.sees_next(1, "enum") { return .Some(r.enumeration()?) }
+        r.at += 1
+        let kids = r.variables()?
+        r.end_statement()?
+        let n = r.make(.Statement, start)
+        r.adopt_all(n, kids, .Other)
+        return .Some(n)
+    }
+    if r.sees("function") || (r.sees("async") && r.sees_next(1, "function")) { return .Some(r.function(.Statement)?) }
+    if r.sees("class") || (r.sees("abstract") && r.sees_next(1, "class")) { return .Some(r.class(.Statement)?) }
+    if r.sees("import") && !r.sees_next(1, "(") && !r.sees_next(1, ".") { return .Some(r.import()?) }
+    if r.sees("export") { return .Some(r.export()?) }
+    if r.sees("type") && named {
+        r.at += 2
+        if r.sees("<") { r.type_list()? }
+        r.need("=")?
+        r.whole_type()?
+        r.end_statement()?
+        return .Some(r.erase(start))
+    }
+    if named && r.sees("enum") { return .Some(r.enumeration()?) }
+    if named && r.sees("interface") {
+        r.at += 2
+        if r.sees("<") { r.type_list()? }
+        if r.take("extends") {
+            r.whole_type()?
+            while r.take(",") { r.whole_type()? }
+        }
+        if !r.sees("{") { fail r.refuse("{") }
+        r.at = r.now().mate + 1
+        return .Some(r.erase(start))
+    }
+    if named && (r.sees("namespace") || r.sees("module")) { return .Some(r.namespace()) }
+    if r.sees("declare") && (named || next.kind is .Word) {
+        r.at += 1
+        let enums = r.tree.enums.len()
+        let gaps = r.tree.gaps.len()
+        if r.sees("global") || r.sees("module") || r.sees("namespace") { let _body = r.skip_declaration() } else { let _what = r.statement()? }
+        r.tree.enums.truncate(enums)
+        r.tree.gaps.truncate(gaps)
+        return .Some(r.erase(start))
+    }
+    if r.sees("if") {
+        r.at += 1
+        r.need("(")?
+        let check = r.expression()?
+        r.need(")")?
+        let kids: Vec<u64> = [r.statement()?]
+        if r.take("else") { kids.push(r.statement()?) }
+        let n = r.make(.If, start)
+        r.adopt(n, check, .Check)
+        r.adopt_all(n, kids, .Body)
+        return .Some(n)
+    }
+    if r.sees("for") { return .Some(r.for_loop()?) }
+    if r.sees("while") {
+        r.at += 1
+        r.need("(")?
+        let check = r.expression()?
+        r.need(")")?
+        let body = r.statement()?
+        let n = r.make(.While, start)
+        r.adopt(n, check, .Check)
+        r.adopt(n, body, .Body)
+        return .Some(n)
+    }
+    if r.sees("do") {
+        r.at += 1
+        let body = r.statement()?
+        r.need("while")?
+        r.need("(")?
+        let check = r.expression()?
+        r.need(")")?
+        let _end = r.take(";")
+        let n = r.make(.While, start)
+        r.adopt(n, body, .Body)
+        r.adopt(n, check, .Check)
+        return .Some(n)
+    }
+    if r.sees("switch") { return .Some(r.switch()?) }
+    if r.sees("try") {
+        r.at += 1
+        let kids: Vec<u64> = [r.block()?]
+        if r.take("catch") {
+            if r.take("(") {
+                kids.push(r.binding()?)
+                r.need(")")?
+            }
+            kids.push(r.block()?)
+        }
+        if r.take("finally") { kids.push(r.block()?) }
+        let n = r.make(.Statement, start)
+        r.adopt_all(n, kids, .Other)
+        return .Some(n)
+    }
+    if r.sees("return") || r.sees("throw") {
+        r.at += 1
+        let kids: Vec<u64> = []
+        if !r.sees(";") && !r.sees("}") && !r.now().wrapped { kids.push(r.expression()?) }
+        r.end_statement()?
+        let n = r.make(.Statement, start)
+        r.adopt_all(n, kids, .Other)
+        return .Some(n)
+    }
+    if r.sees("break") || r.sees("continue") || r.sees("debugger") {
+        r.at += 1
+        if r.now().kind is .Word && !r.now().wrapped { r.at += 1 }
+        r.end_statement()?
+        return .Some(r.make(.Statement, start))
+    }
+    if r.sees_next(1, ":") {
+        r.at += 2
+        let body = r.statement()?
+        let n = r.make(.Statement, start)
+        r.adopt(n, body, .Body)
+        return .Some(n)
+    }
+    .None
+}
+
+fn Reader.statement(mut r: Reader) -> u64 fails { bloodwork.tokens.Refused } {
+    let start = r.start()
+    if r.sees("{") { return r.block()? }
+    if r.take(";") { return r.make(.Statement, start) }
+    r.decorators()?
+    if r.now().kind is .Word {
+        if r.worded()? is .Some(n) { return n }
+    }
+    let value = r.expression()?
+    r.end_statement()?
+    let n = r.make(.Phrase, start)
+    r.adopt(n, value, .Other)
+    n
+}
+
+pub fn read(source: str) -> bloodwork.tree.Tree fails { bloodwork.tokens.Refused } {
+    let r = Reader { tokens: bloodwork.tokens.read(source)?, at: 0, tree: bloodwork.tree.Tree.new(source), no_in: false }
+    let kids: Vec<u64> = []
+    while !(r.now().kind is .End) { kids.push(r.statement()?) }
+    let root = r.make(.Part, 0)
+    r.adopt_all(root, kids, .Other)
+    r.tree.root = root
+    let Reader { tree, .. } = move r
+    tree
+}

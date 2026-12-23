@@ -1,0 +1,146 @@
+# bloodwork
+
+Runs your TypeScript tests, and finds the bugs they would miss.
+
+One small program, written in [Blood](https://github.com/anomalyco/blood). It does the work of a test runner (Jest), a bug planter (Stryker) and a property tester (fast-check). Nothing to add to your project, nothing to set up.
+
+## Use it
+
+You need Node 18 or newer, and [Blood](https://github.com/anomalyco/blood) to build it once.
+
+```sh
+git clone https://github.com/cesarh1094/bloodwork && cd bloodwork && ./install.sh
+```
+
+Then, in any project:
+
+```sh
+bloodwork           # run every *.test.ts and *.spec.ts
+bloodwork mutate    # plant bugs, and list the ones no test notices
+```
+
+That is all. A run looks like this:
+
+```
+Missed: the tests still pass with this bug
+  src/cart.ts:11:10  cents >= FREE_SHIPPING_FROM  ->  cents > FREE_SHIPPING_FROM
+
+85% caught: 12 of 14 bugs. 2 missed, 0 not covered, 0 undecided, 0.3 s
+```
+
+It read `cart.ts`, changed `>=` to `>`, and every test still passed. So no test orders exactly enough for free shipping. Try it yourself in [`example/`](example).
+
+## More commands
+
+```sh
+bloodwork cart                  # test files with "cart" in their path
+bloodwork mutate src/cart.ts    # plant bugs in one file or folder
+bloodwork mutate src/cart.ts#total,shipping   # only in these functions
+bloodwork --json                # a report for other programs
+```
+
+It ends with 1 when a test failed, also without a bug in the code, 2 when it could not run, and 0 otherwise. A missed bug is news, not a failure.
+
+## Writing tests
+
+Tests look like Jest tests: `describe`, `it`, `expect`, `jest.fn()`, `jest.mock()`, fake timers, `it.each`. Importing `fast-check` works too, without installing it:
+
+```ts
+import fc from 'fast-check';
+
+it('never asks for less than the items cost', () => {
+  fc.assert(
+    fc.property(fc.array(item), (items) => {
+      expect(total(items)).toBeGreaterThanOrEqual(subtotal(items));
+    })
+  );
+});
+```
+
+For types in your editor, add `@types/jest` and `fast-check` as dev dependencies. bloodwork itself does not read them.
+
+## Settings
+
+You may not need any. If you do, put them in `bloodwork.json`:
+
+| Name | What it does |
+| --- | --- |
+| `tests` | Folders or files with tests. Default: all of them. |
+| `setup` | Files to load before each test file. |
+| `mutate` | Where to plant bugs: files, folders, or `file.ts#name`. Default: all your tests import. |
+| `workers` | How many Node processes to use. Default: fits your machine, 8 at most. |
+| `network` | Hosts the tests may reach. This machine is always allowed; `"*"` allows all. Other hosts are blocked. |
+| `replace` | Packages to swap for your own file: `{ "stripe": "test/stripe.ts" }`. |
+| `keepLoaded` | Slow files to load once per process instead of once per test file. |
+| `keepHooks` | `true` keeps `beforeAll` in place between bugs. For slow setup, such as a database. |
+| `onTimeout` | A file whose function frees what a stuck test still holds. |
+
+Use `--config other.json` for a second set. `paths` in `tsconfig.json` are followed.
+
+## Use it from code
+
+From any language, run `bloodwork --json` or `bloodwork mutate --json` and read the report. The shapes are `TestReport` and `MutationReport` in [`src/api.blood`](src/api.blood).
+
+From Blood, add the package and call it. [`src/api.blood`](src/api.blood) is the whole API:
+
+```sh
+blood pkg add github:cesarh1094/bloodwork@v0.1.0
+```
+
+```
+if bloodwork.serve(std.os.args())? { return 0 }   // first line of your main
+let report = bloodwork.mutate(bloodwork.Options { only: ["src/cart.ts"] })?
+for m in report.mutants { if m.verdict is .Missed { std.sys.Stdio.eprintln("${m.file}:${m.line}") } }
+```
+
+| Call | What it gives |
+| --- | --- |
+| `bloodwork.serve(args)` | Lets Node ask your program for random values while tests run |
+| `bloodwork.run(options)` | `TestReport`: every file, its failures and its time |
+| `bloodwork.mutate(options)` | `MutationReport`: every bug and its verdict |
+| `bloodwork.javascript(source)` | TypeScript turned into CommonJS, line for line |
+| `bloodwork.plant.in_file(..)` | One source with all its bugs planted |
+| `bloodwork.shape.cases(..)` | Random values of a shape, and `smaller` to shrink a failing one |
+
+## How it works
+
+1. Blood reads the TypeScript, removes the types and writes JavaScript. No line moves.
+2. For `mutate`, it plants every bug at once. Each stays off until its number is called, so code loads once and not once per bug.
+3. The first run of each test file shows which tests reach which bug. Only those run again.
+4. A catch counts when a test fails twice with the bug and passes without it.
+
+Tests are JavaScript, so something has to run them: a small helper (`helper/*.cjs`) does that inside Node. It is built into the program.
+
+## Limits
+
+- TypeScript on Node only. No browser, no JSX, no `.js` or `.mts` test files.
+- Not supported: decorators, `namespace` with values in it, snapshots, `fc.chain`, top-level `await`. You get a clear message, not a wrong result.
+- `__mocks__` folders work only with an explicit `jest.mock()`.
+- Tested on macOS with Apple silicon. Linux should work but is not tested yet. No Windows.
+- Blood is young and still changes. This version was built with Blood 0.0.19.
+
+## Work on it
+
+```sh
+blood test                    # the Blood tests
+blood lint
+cd self && bloodwork          # tests of the Node helper, run by bloodwork itself
+blood run tools/embed.blood   # after a change in helper/
+```
+
+[`checks/`](checks) compares bloodwork with the real tools. Only that folder needs npm:
+
+```sh
+cd checks && npm install
+node same-expect.cjs                    # matchers, against Jest
+node same-bugs.cjs ../example/src/cart.ts        # planted bugs, against Stryker
+node same-javascript.cjs ../example/src/cart.ts  # JavaScript, against TypeScript
+```
+
+## Credit
+
+The bugs follow [Stryker](https://github.com/stryker-mutator/stryker-js) and [weapon-regex](https://github.com/stryker-mutator/weapon-regex), the tests follow [Jest](https://github.com/jestjs/jest), and the properties follow [fast-check](https://github.com/dubzzz/fast-check). See [NOTICE](NOTICE).
+
+## License
+
+[MIT](LICENSE)

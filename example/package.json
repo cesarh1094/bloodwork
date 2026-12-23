@@ -1,0 +1,8 @@
+{
+  "name": "bloodwork-example",
+  "private": true,
+  "scripts": {
+    "test": "bloodwork",
+    "test:bugs": "bloodwork mutate"
+  }
+}

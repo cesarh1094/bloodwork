@@ -1,0 +1,63 @@
+namespace bloodwork.workshop
+
+const MOST_WORKERS: u64 = 8
+const OLDEST_NODE: u64 = 18
+const ASK_NODE: str = "const os = require('os'); console.log(process.versions.node.split('.')[0] + ' ' + os.cpus().length)"
+
+/// Everything a run needs on disk before Node starts.
+pub struct Workshop {
+    pub root: str
+    pub settings: bloodwork.settings.Settings
+    pub project: bloodwork.settings.Project
+    pub links: bloodwork.imports.Links
+    pub workers: u64
+}
+
+/// How many processors there are, if Node is here to say so.
+fn processors() -> u64 needs { std.sys.Process } fails { bloodwork.Problem } {
+    let cmd = std.sys.command("/usr/bin/env")
+    for word in ["node", "-e", ASK_NODE] { std.sys.arg(mut cmd, word) }
+    let words = try { [w.clone() for w in std.sys.Process.run_status(cmd)?.stdout.trim().split(" ")] } catch { std.sys.IoError { .. } => [] }
+    let version = std.num.parse_u64(words.get(0) ?? "") ?? 0
+    if version < OLDEST_NODE { fail bloodwork.Problem { message: "bloodwork needs Node $OLDEST_NODE or newer" } }
+    std.num.parse_u64(words.get(1) ?? "") ?? 1
+}
+
+pub fn open(settings: bloodwork.settings.Settings) -> Workshop needs { std.sys.Fs, std.sys.Process } fails { bloodwork.Problem } {
+    let project = bloodwork.settings.project()?
+    let spare = processors()?
+    Workshop {
+        root: bloodwork.settings.CACHE
+        links: bloodwork.imports.Links.new(project.aliases)
+        project
+        workers: if settings.workers > 0 { settings.workers } else { std.num.clamp(if spare > 3 { spare - 2 } else { spare }, 1, MOST_WORKERS) }
+        settings: settings.clone()
+    }
+}
+
+/// Writes the helper and the JavaScript for these tests and all they import. Gives back what they reach.
+pub fn Workshop.stock(mut w: Workshop, tests: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    for file in bloodwork.helper.files() { bloodwork.translate.save("${w.root}/helper/${file.name}", file.text)? }
+    let starts = tests.clone()
+    for path in w.settings.setup { if bloodwork.imports.is_source(path) { starts.push(std.path.normalize(path)) } }
+    for path in w.settings.replace.values() { if bloodwork.imports.is_source(path) { starts.push(std.path.normalize(path)) } }
+    let reached = w.links.reached(starts)
+    bloodwork.translate.all(reached, "${w.root}/js", w.project.interop, w.workers)
+    reached
+}
+
+/// Leaves a note with the settings for the Node processes, and says where it is.
+pub fn Workshop.note(w: Workshop, planted: str, changed: Vec<str>, details: bool) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let text = std.json.encode(bloodwork.host.Setup {
+        js: "${w.root}/js"
+        planted: planted.clone()
+        changed: changed.clone()
+        blood: std.sys.Process.self_path()?
+        details
+        settings: w.settings.clone()
+        aliases: w.project.aliases.clone()
+    })
+    let path = if planted.is_empty() { "${w.root}/setup-${std.hash.fnv1a(std.bytes.of_str(text))}.json" } else { "$planted/setup.json" }
+    bloodwork.translate.save(path, text)?
+    path
+}

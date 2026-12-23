@@ -1,0 +1,195 @@
+namespace bloodwork.tree
+
+@derive(Copy, Eq)
+pub enum Kind {
+    // Expressions
+    Name
+    Plain
+    Bool
+    Text
+    Template
+    Tagged
+    Regex
+    List
+    Record
+    Arrow
+    Function
+    Class
+    Call
+    New
+    Member
+    NonNull
+    Unary
+    Update
+    Binary
+    Logical
+    Assign
+    Choice
+    Wrap
+    // Statements
+    Block
+    Phrase
+    If
+    For
+    While
+    Statement
+    // Other parts
+    Case
+    Declarator
+    Entry
+    Method
+    Field
+    Pattern
+    ParamField
+    Part
+    // Left alone, with everything inside: types and `as` casts
+    Opaque
+}
+
+@derive(Copy, Eq)
+pub enum Role {
+    Other
+    Check
+    Key
+    Callee
+    Object
+    Property
+    Argument
+    Left
+    Body
+}
+
+/// `mark` is the operator, or `?.`, or the colon of a case. `flag` depends on the kind:
+/// a computed member, a field with a value, a constructor, a pattern that declares names, an erased declaration.
+@derive(Copy)
+pub struct Node {
+    pub kind: Kind
+    pub role: Role
+    pub start: u64
+    pub end: u64
+    pub mark_start: u64
+    pub mark_end: u64
+    pub flag: bool
+    pub parent: u64
+    pub first: u64
+    pub last: u64
+    pub next: u64
+}
+
+pub const NONE: u64 = 0xffff_ffff
+
+pub fn is_expression(k: Kind) -> bool {
+    k is .Name | .Plain | .Bool | .Text | .Template | .Tagged | .Regex | .List | .Record | .Arrow | .Function | .Class | .Call | .New | .Member | .NonNull | .Unary | .Update | .Binary | .Logical | .Assign | .Choice | .Wrap
+}
+
+pub fn is_statement(k: Kind) -> bool { k is .Block | .Phrase | .If | .For | .While | .Statement }
+
+/// Text to put in place of a piece of the source when it becomes JavaScript. Line breaks in that piece stay,
+/// so line numbers do not move. Without `lines` they go.
+pub struct Edit {
+    pub start: u64
+    pub end: u64
+    pub text: str
+    pub lines: bool = true
+}
+
+/// `outer as inner`.
+pub struct Binding {
+    pub outer: str
+    pub inner: str
+}
+
+/// `from` keeps its quotes. `star` is the name in `* as name`, and `required` the one in `import name = require()`.
+pub struct Import {
+    pub start: u64
+    pub end: u64
+    pub from: str
+    pub star: str
+    pub required: str
+    pub names: Vec<Binding>
+    pub bare: bool
+}
+
+@derive(Copy, Eq)
+pub enum ExportKind {
+    Declared
+    Default
+    Assigned
+    Listed
+    Everything
+}
+
+/// `kid` is what a declaration or a default exports.
+pub struct Export {
+    pub kind: ExportKind
+    pub start: u64
+    pub end: u64
+    pub kid: u64
+    pub kid_start: u64
+    pub from: str
+    pub star: str
+    pub names: Vec<Binding>
+}
+
+pub struct Member {
+    pub name: str
+    pub start: u64
+    pub end: u64
+    pub value: u64
+}
+
+pub struct Enum {
+    pub node: u64
+    pub name: str
+    pub start: u64
+    pub body: u64
+    pub close: u64
+    pub members: Vec<Member>
+}
+
+/// Syntax that has no JavaScript here yet.
+@derive(Copy)
+pub struct Gap {
+    pub at: u64
+    pub decorator: bool
+}
+
+pub struct Tree {
+    pub source: str
+    pub nodes: Vec<Node>
+    pub root: u64
+    pub edits: Vec<Edit>
+    pub imports: Vec<Import>
+    pub exports: Vec<Export>
+    pub enums: Vec<Enum>
+    pub gaps: Vec<Gap>
+    /// Whether the file imports or exports anything, types included.
+    pub module: bool
+}
+
+pub fn Tree.new(source: str) -> Tree {
+    Tree { source: source.clone(), nodes: [], root: 0, edits: [], imports: [], exports: [], enums: [], gaps: [], module: false }
+}
+
+pub fn Tree.kids(t: Tree, n: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let kid = t.nodes[n].first
+    while kid != NONE {
+        out.push(kid)
+        kid = t.nodes[kid].next
+    }
+    out
+}
+
+pub fn Tree.kid(t: Tree, n: u64, role: Role) -> Option<u64> {
+    let kid = t.nodes[n].first
+    while kid != NONE {
+        if t.nodes[kid].role == role { return .Some(kid) }
+        kid = t.nodes[kid].next
+    }
+    .None
+}
+
+pub fn Tree.text(t: Tree, n: u64) -> str { t.source[t.nodes[n].start..t.nodes[n].end].clone() }
+
+pub fn Tree.mark(t: Tree, n: u64) -> str { t.source[t.nodes[n].mark_start..t.nodes[n].mark_end].clone() }

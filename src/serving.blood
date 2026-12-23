@@ -1,0 +1,23 @@
+namespace bloodwork.serving
+
+/// What the helper asks for on stdin: cases for a property, or a smaller failing case.
+@derive(std.Json)
+struct Request {
+    shape: str
+    seed: u64
+    count: u64
+    verdicts: str
+}
+
+pub fn cases(smaller: bool) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let input = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut input)? > 0 {}
+    let r = std.json.decode<Request>(input.to_str()?)?
+    let shape = bloodwork.shape.Shape.from_json(std.json.Value.parse(r.shape)?)?
+    std.sys.Stdio.write_out(if smaller { bloodwork.shape.smaller(shape, r.seed, r.verdicts, r.count) } else { bloodwork.shape.cases(shape, r.seed, r.count) })?
+}
+
+pub fn translated(file: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, bloodwork.Problem } {
+    let text = bloodwork.translate.file(file, std.sys.Fs.read_text(file)?, bloodwork.settings.project()?.interop)
+    std.sys.Stdio.write_out("${std.json.encode(text)}\n")?
+}

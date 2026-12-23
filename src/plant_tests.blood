@@ -1,0 +1,47 @@
+namespace bloodwork.plant
+
+fn bugs(source: str) -> Vec<str> fails { bloodwork.tokens.Refused, std.Malformed } {
+    [b.replacement.clone() for b in in_file("a.ts", source, [], 0)?.bugs]
+}
+
+test "a changed comparison keeps the rest of the line" {
+    let planted = in_file("a.ts", "if (a < b) { go(); }", [], 0)?
+    assert planted.bugs.len() == 5
+    assert planted.source.contains("a <= b") && planted.source.contains("a >= b")
+}
+
+test "mixing ?? and && gets brackets" {
+    assert bugs("x = a ?? b ?? 0;")?.contains("(a ?? b) && 0")
+}
+
+test "types, casts and imports are left alone" {
+    assert bugs("import a from 'b';\ntype C = 'd' | 'e';\nconst f = <T,>(g: Map<string, Set<T>>): g is any => h(g as unknown as 'i');")?.len() == 1
+}
+
+test "a dropped call keeps the chain before it" {
+    assert bugs("y = a?.b.filter(c).length;")?.contains("a?.b")
+}
+
+test "a division is not a pattern" {
+    assert bugs("z = (a) / b! / c;")?.len() == 2
+}
+
+test "a missing part stops the run" {
+    let refused = try {
+        let _planted = in_file("a.ts", "function a() {}", ["b"], 0)?
+        false
+    } catch {
+        bloodwork.tokens.Refused { .. } => true,
+        _ => ?
+    }
+    assert refused
+}
+
+test "patterns change one piece at a time" {
+    assert bloodwork.regex.changes("^[a\\d]+$", "") == ["[a\\d]+$", "^[a\\d]+", "^[a\\d]$", "^[^a\\d]+$", "^[a\\D]+$"]
+}
+
+test "an anchor that is a whole choice takes its bar with it" {
+    let found = [bloodwork.regex.changes(p, "")[0].clone() for p in ["(a|$$)", "$$|a", "(^|a)", "a|$$|b", "(^)"]]
+    assert found == ["(a)", "a", "(a)", "a|b", "()"]
+}

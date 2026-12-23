@@ -1,0 +1,4 @@
+{
+  "setup": ["src/setup.ts"],
+  "replace": { "payments": "lib/payments.ts" }
+}

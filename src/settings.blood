@@ -1,0 +1,112 @@
+namespace bloodwork.settings
+
+pub const FILE: str = "bloodwork.json"
+pub const CACHE: str = "node_modules/.cache/bloodwork"
+
+/// `bloodwork.json`. The file and everything in it may be left out.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Settings {
+    /// Folders or files with tests. None means every `*.test.ts` and `*.spec.ts`.
+    pub tests: Vec<str> = []
+    /// Files to load before each test file.
+    pub setup: Vec<str> = []
+    /// What to plant bugs in: `src/money.ts`, a folder, or some parts: `src/money.ts#total,round`.
+    pub mutate: Vec<str> = []
+    /// How many processes to use. 0 picks a number that fits the machine.
+    pub workers: u64 = 0
+    /// Hosts the tests may reach. This machine is always allowed, and `*` allows everything.
+    pub network: Vec<str> = []
+    /// Packages to swap for a file of your own.
+    pub replace: Map<str, str> = Map.new()
+    /// Files to load once per process, not once per test file.
+    pub keepLoaded: Vec<str> = []
+    /// Keep `beforeAll` in place between bugs. For slow setup, such as a database.
+    pub keepHooks: bool = false
+    /// A file whose function frees what a test that ran too long still holds.
+    pub onTimeout: str = ""
+}
+
+/// `@/*` in an import, and where it points.
+@derive(std.Json)
+pub struct Alias {
+    pub name: str
+    pub targets: Vec<str>
+}
+
+/// What `tsconfig.json` says about imports.
+pub struct Project {
+    pub aliases: Vec<Alias>
+    pub interop: bool
+}
+
+/// JSON with comments and trailing commas, as TypeScript allows, turned into plain JSON.
+pub fn plain_json(text: str) -> str fails { std.Malformed } {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let s = std.bytes.of_str(text)
+    let at: u64 = 0
+    while at < s.len() {
+        let c = s[at]
+        if c == '"' {
+            let start = at
+            at += 1
+            while at < s.len() && s[at] != '"' { at += if s[at] == '\\' { 2 } else { 1 } }
+            at = std.num.min(at + 1, s.len())
+            out.push_bytes(s.view_of()[start..at])
+        } else if c == '/' && at + 1 < s.len() && s[at + 1] == '/' {
+            at = std.bytes.find_byte(s, at, s.len(), '\n')
+        } else if c == '/' && at + 1 < s.len() && s[at + 1] == '*' {
+            at = std.num.min((text.find_from("*/", at + 2) ?? s.len()) + 2, s.len())
+        } else {
+            if c == '}' || c == ']' { drop_comma(mut out) }
+            out.push_byte(c)
+            at += 1
+        }
+    }
+    out.to_str()?
+}
+
+fn drop_comma(mut out: std.bytes.Bytes) {
+    let kept = out.len()
+    while kept > 0 && (out.view_of()[kept - 1] == ' ' || out.view_of()[kept - 1] == '\n' || out.view_of()[kept - 1] == '\r' || out.view_of()[kept - 1] == '\t') { kept -= 1 }
+    if kept > 0 && out.view_of()[kept - 1] == ',' { out.truncate(kept - 1) }
+}
+
+/// Settings nobody wrote are fine. Settings with a mistake stop the run.
+pub fn read(path: str) -> Settings needs { std.sys.Fs } fails { bloodwork.Problem } {
+    if !(std.sys.Fs.exists(path) ?? false) { return Settings {} }
+    try { std.json.decode<Settings>(plain_json(std.sys.Fs.read_text(path)?)?)? } catch {
+        std.json.Bad { field, .. } => {
+            let name = field ?? ""
+            fail bloodwork.Problem { message: "$path: bloodwork does not know the setting \"$name\", or it is of the wrong kind" }
+        }
+        std.sys.IoError { .. } | std.Malformed { .. } => fail bloodwork.Problem { message: "$path cannot be read" }
+    }
+}
+
+fn compiler(path: str, mut project: Project, depth: u64) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if depth == 0 || !std.sys.Fs.exists(path)? { return }
+    let all = std.json.Value.parse(plain_json(std.sys.Fs.read_text(path)?)?)?
+    let folder = std.path.parent(path) ?? ""
+    let base = (all.get("extends") ?? all).as_str() ?? ""
+    if base.starts_with(".") {
+        let file = std.path.normalize(std.path.join(folder, base))
+        compiler(if file.ends_with(".json") { file } else { "$file.json" }, mut project, depth - 1)?
+    }
+    let options = all.get("compilerOptions") ?? return
+    if (options.get("esModuleInterop") ?? all).as_bool() is .Some(on) { project.interop = on }
+    let paths = options.get("paths") ?? return
+    let root = std.path.join(folder, (options.get("baseUrl") ?? all).as_str() ?? ".")
+    let known = std.json.decode<Map<str, Vec<str>>>(std.json.Value.encode(paths))?
+    project.aliases = [Alias { name: name.clone(), targets: [std.path.normalize(std.path.join(root, t)) for t in known.get(name) ?? []] } for name in known.keys()]
+}
+
+/// Reads `tsconfig.json` and what it extends. No file means no aliases.
+pub fn project() -> Project needs { std.sys.Fs } fails { bloodwork.Problem } {
+    let out = Project { aliases: [], interop: true }
+    try { compiler("tsconfig.json", mut out, 8)? } catch {
+        std.sys.IoError { path, .. } => fail bloodwork.Problem { message: "$path cannot be read" }
+        std.Malformed { .. } | std.json.Bad { .. } => fail bloodwork.Problem { message: "tsconfig.json, or a file it extends, is not valid" }
+    }
+    out
+}

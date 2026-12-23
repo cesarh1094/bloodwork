@@ -1,0 +1,17 @@
+{
+  "name": "bloodwork-checks",
+  "private": true,
+  "description": "Compares bloodwork with the tools it follows. Not needed to use it.",
+  "scripts": {
+    "expect": "node same-expect.cjs 200000 1"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.24.0",
+    "@babel/generator": "^7.24.0",
+    "@stryker-mutator/instrumenter": "^8.7.1",
+    "expect": "^29.7.0",
+    "jest-each": "^29.7.0",
+    "jest-mock": "^29.7.0",
+    "typescript": "^5.4.0"
+  }
+}

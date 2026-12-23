@@ -1,0 +1,194 @@
+namespace bloodwork.trial
+
+const GRACE_MS: u64 = 10_000
+const LIMIT_MS: u64 = 20_000
+const HITS_FACTOR: u64 = 100
+/// The name of a failure that is about the whole file.
+pub const LOADING: str = "loading the file"
+const MAX_MEMORY: u64 = 2_500_000_000
+
+/// One or more mutants of one file, and what its first run showed.
+pub struct Case {
+    pub file: u64
+    pub path: str
+    pub on: Vec<u64>
+    pub tests: Vec<u64>
+    pub hits: u64
+    pub reloads: bool
+    pub run_us: u64
+    pub load_us: u64
+    pub keep: bool
+    pub clean: bloodwork.plan.Clean
+    pub reuse: bloodwork.plan.Reuse
+}
+
+pub struct Failure {
+    pub index: i64
+    pub name: str
+    pub message: str
+}
+
+pub enum Outcome {
+    Passed { hits: u64, reached: Vec<u64> }
+    Failed { why: Failure }
+    TimedOut
+}
+
+pub enum Verdict {
+    Survived { flaky: bool }
+    Killed { why: Failure }
+    Timeout
+    Broken
+}
+
+fn limit_ms(c: Case) -> u64 { LIMIT_MS + 3 * (c.run_us + c.load_us) / 1000 }
+
+fn send(mut h: bloodwork.host.Host, c: Case, command: bloodwork.host.Command) -> Outcome needs { std.sys.Process, std.sys.Clock } {
+    let hit_limit = command.hitLimit
+    match bloodwork.host.ask(mut h, command, (limit_ms(c) + GRACE_MS) * 1_000_000) {
+        .None => .TimedOut
+        .Some(r) => if r.expired || (hit_limit > 0 && r.hits > hit_limit) {
+            h.stale = true
+            .TimedOut
+        } else if r.failed {
+            .Failed(Failure { index: r.index, name: r.name.clone(), message: r.message.clone() })
+        } else {
+            if r.rss > MAX_MEMORY { h.stale = true }
+            .Passed { hits: r.hits, reached: r.reached.clone() }
+        }
+    }
+}
+
+fn restart(mut h: bloodwork.host.Host) needs { std.sys.Process, std.sys.Clock } {
+    let _closed = bloodwork.host.ask(mut h, bloodwork.host.Command { op: "close" }, 30_000_000_000)
+    bloodwork.host.stop(mut h)
+}
+
+fn load(mut h: bloodwork.host.Host, c: Case, on: Vec<u64>) -> Outcome needs { std.sys.Process, std.sys.Clock } {
+    if c.clean is .Process && h.loaded is .Some(_) { restart(mut h) }
+    let outcome = send(mut h, c, bloodwork.host.Command { op: "load", file: c.path.clone(), on: on.clone(), hitLimit: c.hits * HITS_FACTOR, vendor: c.clean is .Vendor })
+    if outcome is .Passed { .. } | .Failed(_) {
+        h.loaded = .Some(c.file)
+        h.stale = !on.is_empty()
+    }
+    outcome
+}
+
+fn run(mut h: bloodwork.host.Host, c: Case, on: Vec<u64>, tests: Vec<u64>) -> Outcome needs { std.sys.Process, std.sys.Clock } {
+    send(mut h, c, bloodwork.host.Command { op: "run", on: on.clone(), tests: tests.clone(), hitLimit: c.hits * HITS_FACTOR, limitMs: limit_ms(c) })
+}
+
+/// Loads the file with these mutants on, then runs every test.
+fn fresh(mut h: bloodwork.host.Host, c: Case, on: Vec<u64>) -> Outcome needs { std.sys.Process, std.sys.Clock } {
+    let loaded = load(mut h, c, on)
+    let outcome = if loaded is .Passed { .. } { run(mut h, c, on, []) } else { loaded }
+    h.stale = true
+    outcome
+}
+
+/// Finds the lightest way to load the file again after which its tests pass without any mutant.
+fn control(mut h: bloodwork.host.Host, mut c: Case) -> bool needs { std.sys.Process, std.sys.Clock } {
+    if c.clean is .Broken { return false }
+    if !(c.clean is .Unchecked) { return true }
+    let tries: u64 = if c.keep { 3 } else { 1 }
+    for mode in [bloodwork.plan.Clean.App, bloodwork.plan.Clean.Vendor, bloodwork.plan.Clean.Process] {
+        c.clean = mode
+        for _try in 0..tries {
+            if fresh(mut h, c, []) is .Passed { .. } { return true }
+        }
+    }
+    c.clean = .Broken
+    false
+}
+
+/// A catch counts only if it happens twice, with a clean pass in between. Otherwise a new process decides.
+fn after_reload(mut h: bloodwork.host.Host, mut c: Case) -> Verdict needs { std.sys.Process, std.sys.Clock } {
+    if !control(mut h, mut c) { return .Broken }
+    for round in 0..3u64 {
+        if round > 0 { restart(mut h) }
+        match fresh(mut h, c, c.on) {
+            .Passed { .. } => return .Survived { flaky: round > 0 }
+            .TimedOut => return .Timeout
+            .Failed(why) => {
+                let clean = fresh(mut h, c, []) is .Passed { .. }
+                if clean && fresh(mut h, c, c.on) is .Failed(_) { return .Killed(why.clone()) }
+            }
+        }
+    }
+    .Survived { flaky: true }
+}
+
+/// Decides one mutant. A catch counts only if the test fails twice with the mutant and passes without it.
+pub fn one(mut h: bloodwork.host.Host, mut c: Case) -> Verdict needs { std.sys.Process, std.sys.Clock } {
+    if c.reloads || !(c.reuse is .InPlace) { return after_reload(mut h, mut c) }
+    let ready = h.loaded is .Some(file) && file == c.file && !h.stale
+    if !ready {
+        if !(load(mut h, c, []) is .Passed { .. }) { return .Broken }
+    }
+    match run(mut h, c, c.on, c.tests) {
+        .TimedOut => return .Timeout
+        .Passed { hits, .. } => if hits > 0 { return .Survived { flaky: false } }
+        .Failed(why) => if why.index >= 0 {
+            let only: Vec<u64> = [why.index.to_u64()]
+            let repeats = run(mut h, c, c.on, only) is .Failed(_)
+            if repeats {
+                if run(mut h, c, [], only) is .Passed { .. } { return .Killed(why.clone()) }
+                if !c.keep { c.reuse = .Reload }
+            }
+        }
+    }
+    h.stale = true
+    after_reload(mut h, mut c)
+}
+
+/// Tries several load-time mutants at once. Passed means every reached mutant survived.
+pub fn group(mut h: bloodwork.host.Host, mut c: Case) -> Option<Outcome> needs { std.sys.Process, std.sys.Clock } {
+    if !control(mut h, mut c) { return .None }
+    .Some(fresh(mut h, c, c.on))
+}
+
+pub struct Report {
+    pub failures: Vec<str>
+    pub names: Vec<str>
+    pub times: Vec<bloodwork.host.Time>
+    pub covers: Vec<bloodwork.host.Cover>
+    pub load_us: u64
+    pub run_us: u64
+    /// Why the first try failed, when a later one decided.
+    pub retried: str
+}
+
+/// Loads a file and runs all its tests. A failure is repeated in a new process, and only that result counts.
+pub fn first(mut h: bloodwork.host.Host, file: u64, path: str, cover: bool, tries: u64) -> Report needs { std.sys.Process, std.sys.Clock } {
+    let report = Report { failures: [], names: [], times: [], covers: [], load_us: 0, run_us: 0, retried: "" }
+    for attempt in 0..tries {
+        let before = if attempt > 0 { std.text.join(report.failures, "\n  ") } else { "" }
+        if attempt > 0 { restart(mut h) }
+        report = Report { failures: [LOADING, "The test process stopped."], names: [], times: [], covers: [], load_us: 0, run_us: 0, retried: before }
+        let loaded = bloodwork.host.ask(mut h, bloodwork.host.Command { op: "load", file: path.clone(), report: true }, 120_000_000_000)
+        let .Some(l) = loaded else { continue }
+        if l.failed {
+            report.failures = [LOADING, l.message.clone()]
+            continue
+        }
+        let ran = bloodwork.host.ask(mut h, bloodwork.host.Command { op: "run", report: true }, 610_000_000_000)
+        let .Some(r) = ran else { continue }
+        report.names = l.names.clone()
+        report.times = r.times.clone()
+        report.load_us = l.us
+        report.run_us = r.us
+        report.failures = r.failures.clone()
+        if r.failed {
+            if report.failures.is_empty() { report.failures = [r.name.clone(), r.message.clone()] }
+            continue
+        }
+        h.loaded = .Some(file)
+        h.stale = l.rss > MAX_MEMORY
+        if cover {
+            if bloodwork.host.ask(mut h, bloodwork.host.Command { op: "coverage" }, 60_000_000_000) is .Some(seen) { report.covers = seen.mutants.clone() }
+        }
+        if l.rss > MAX_MEMORY { restart(mut h) }
+        break
+    }
+    report
+}

@@ -1,0 +1,5 @@
+namespace bloodwork.settings
+
+test "comments and trailing commas go, and text stays" {
+    assert plain_json("{ // a\n \"b\": \"// c, ]\", /* d */ \"e\": [1, 2, ], }")? == "{ \n \"b\": \"// c, ]\",  \"e\": [1, 2]}"
+}

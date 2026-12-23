@@ -1,0 +1,185 @@
+namespace bloodwork.host
+
+const SCRIPT: str = "helper/host.cjs"
+const START_NS: u64 = 60_000_000_000
+
+@derive(std.Json)
+pub struct Setup {
+    /// Where the translated files are.
+    pub js: str
+    /// Where the files with bugs in them are, and which files those are.
+    pub planted: str
+    pub changed: Vec<str>
+    pub blood: str
+    /// Whole messages, and smaller cases for a failed property.
+    pub details: bool
+    pub settings: bloodwork.settings.Settings
+    pub aliases: Vec<bloodwork.settings.Alias>
+}
+
+@derive(std.Json)
+pub struct Command {
+    pub op: str
+    pub file: str = ""
+    pub on: Vec<u64> = []
+    pub hitLimit: u64 = 0
+    pub limitMs: u64 = 600_000
+    pub tests: Vec<u64> = []
+    pub vendor: bool = false
+    pub report: bool = false
+}
+
+@derive(std.Json, Copy)
+pub struct Time {
+    pub index: u64
+    pub us: u64
+}
+
+@derive(std.Json)
+pub struct Cover {
+    pub id: u64
+    pub hits: u64
+    pub loading: bool
+    pub hooked: bool
+    pub tests: Vec<u64>
+}
+
+@derive(std.Json)
+pub struct Reply {
+    pub crashed: str
+    /// A test changed how this process loads files, so later files cannot trust it.
+    pub worn: bool
+    pub failed: bool
+    pub index: i64
+    pub name: str
+    pub message: str
+    pub hits: u64
+    pub reached: Vec<u64>
+    pub us: u64
+    pub expired: bool
+    pub rss: u64
+    pub names: Vec<str>
+    pub times: Vec<Time>
+    pub failures: Vec<str>
+    pub mutants: Vec<Cover>
+}
+
+/// One Node process that loads test files and runs the tests it is told to.
+pub linear struct Host {
+    pub loaded: Option<u64>
+    pub stale: bool
+    priv worn: bool
+    pub restarts: u64
+    priv live: Vec<std.sys.IoChild>
+    priv inbox: std.bytes.Bytes
+    priv setup: str
+    priv number: u64
+}
+
+/// `setup` is the path of the note `Workshop.note` left.
+pub fn Host.new(setup: str, number: u64) -> Host {
+    Host {
+        loaded: .None
+        stale: false
+        worn: false
+        restarts: 0
+        live: Vec.new_linear()
+        inbox: std.bytes.Bytes.new()
+        setup: setup.clone()
+        number
+    }
+}
+
+fn start(h: Host) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/env")
+    std.sys.arg(mut cmd, "NODE_ENV=test")
+    std.sys.arg(mut cmd, "JEST_WORKER_ID=${h.number}")
+    std.sys.arg(mut cmd, "node")
+    std.sys.arg(mut cmd, "${bloodwork.settings.CACHE}/$SCRIPT")
+    std.sys.arg(mut cmd, h.setup)
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions { stderr: std.sys.Stream.Null, own_group: true, ..std.sys.SpawnOptions.piped() })?
+}
+
+/// The next reply line, or none when the process ended or stayed silent too long.
+fn receive(mut h: Host, timeout_ns: u64) -> Option<Reply> needs { std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + timeout_ns
+    let scanned: u64 = 0
+    let reply: Option<Reply> = .None
+    let open = !h.live.is_empty_linear()
+    while open && reply is .None {
+        let end = std.bytes.find_byte(h.inbox.view_of(), scanned, h.inbox.len(), '\n')
+        if end < h.inbox.len() {
+            if end > 0 && h.inbox.view_of()[0] == '@' {
+                reply = try { .Some(std.json.decode_bytes<Reply>(h.inbox.view_of()[1..end])?) } catch { std.json.Bad { .. } => .None }
+                open = reply is .Some(_)
+            }
+            h.inbox.consume(end + 1)
+            scanned = 0
+        } else {
+            scanned = h.inbox.len()
+            let now = std.sys.Clock.now()
+            open = now < deadline && (h.live[0].read_stdout_within(mut h.inbox, deadline - now) ?? 0) > 0
+        }
+    }
+    reply
+}
+
+pub fn stop(mut h: Host) needs { std.sys.Process } {
+    while !h.live.is_empty_linear() {
+        try { std.sys.IoChild.abort(h.live.pop_linear()?) } catch { NotFound { .. } => {} }
+    }
+    h.inbox.clear()
+    h.loaded = .None
+    h.stale = false
+    h.worn = false
+}
+
+/// Sends one command. None means the process hung or died; it is stopped, and the next call starts another.
+pub fn ask(mut h: Host, command: Command, timeout_ns: u64) -> Option<Reply> needs { std.sys.Process, std.sys.Clock } {
+    if h.worn && command.op == "load" {
+        let _closed = ask(mut h, Command { op: "close" }, 30_000_000_000)
+        stop(mut h)
+    }
+    if h.live.is_empty_linear() {
+        let started = try {
+            h.live.push_linear(start(h)?)
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !started { return .None }
+        h.restarts += 1
+        if receive(mut h, START_NS) is .None {
+            stop(mut h)
+            return .None
+        }
+    }
+    let line = "${std.json.encode(command)}\n"
+    let sent = try {
+        h.live[0].write_all(line)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    let reply: Option<Reply> = if sent { receive(mut h, timeout_ns) } else { .None }
+    let dead = match reply {
+        .Some(r) => !r.crashed.is_empty()
+        .None => true
+    }
+    if dead {
+        stop(mut h)
+        return .None
+    }
+    if reply is .Some(r) { h.worn = h.worn || r.worn }
+    reply
+}
+
+/// Closes what the tests left open, then ends the process.
+pub fn finish(move h: Host) needs { std.sys.Process, std.sys.Clock } {
+    if !h.live.is_empty_linear() {
+        let _reply = ask(mut h, Command { op: "close" }, 30_000_000_000)
+    }
+    stop(mut h)
+    let Host { live, .. } = move h
+    Vec.drain_with(move live) { move child => std.sys.IoChild.abort(move child) }
+}

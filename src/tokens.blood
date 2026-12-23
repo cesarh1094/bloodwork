@@ -1,0 +1,202 @@
+namespace bloodwork.tokens
+
+@derive(Copy, Eq)
+pub enum Kind {
+    Word
+    Number
+    Text
+    Whole
+    Head
+    Middle
+    Tail
+    Regex
+    Mark
+    End
+}
+
+/// One piece of TypeScript. `mate` is the closing token of a bracket.
+@derive(Copy)
+pub struct Token {
+    pub kind: Kind
+    pub start: u64
+    pub end: u64
+    pub wrapped: bool
+    pub mate: u64
+}
+
+/// Source this reader cannot follow, and where.
+pub struct Refused {
+    pub at: u64
+    pub want: str
+}
+
+/// `>` always stands alone, because `Map<A, Set<B>>` closes two lists.
+const MARKS: [str; 33] = [
+    "...", "===", "!==", "??=", "&&=", "||=", "**=", "<<=",
+    "=>", "?.", "??", "==", "!=", "&&", "||", "**", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<", "<=",
+    "@", "#", "~", "^", "%",
+]
+
+/// Whether `list` holds `text`.
+pub fn among(text: str, list: [str]) -> bool {
+    for item in list {
+        if item == text { return true }
+    }
+    false
+}
+
+const BEFORE_REGEX: [str; 13] = ["return", "typeof", "case", "in", "of", "delete", "void", "throw", "new", "else", "do", "yield", "await"]
+
+fn is_name(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$' || c >= 128 }
+
+fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// Moves past spaces and comments. Says whether a line ended on the way.
+fn skip_blank(s: [u8], mut at: u64) -> bool {
+    let wrapped = false
+    while at < s.len() {
+        let c = s[at]
+        if c == '/' && at + 1 < s.len() && s[at + 1] == '/' {
+            at = std.bytes.find_byte(s, at, s.len(), '\n')
+        } else if c == '/' && at + 1 < s.len() && s[at + 1] == '*' {
+            at += 2
+            while at + 1 < s.len() && !(s[at] == '*' && s[at + 1] == '/') {
+                if s[at] == '\n' { wrapped = true }
+                at += 1
+            }
+            at += 2
+        } else if c == ' ' || c == '\n' || c == '\r' || c == '\t' {
+            if c == '\n' { wrapped = true }
+            at += 1
+        } else {
+            break
+        }
+    }
+    wrapped
+}
+
+fn text_end(s: [u8], start: u64) -> u64 fails { Refused } {
+    let at = start + 1
+    while at < s.len() && s[at] != s[start] { at += if s[at] == '\\' { 2 } else { 1 } }
+    if at >= s.len() { fail Refused { at: start, want: "the end of this text" } }
+    at + 1
+}
+
+fn regex_end(s: [u8], start: u64) -> u64 fails { Refused } {
+    let at = start + 1
+    let in_class = false
+    while at < s.len() && (in_class || s[at] != '/') {
+        if s[at] == '\n' { fail Refused { at: start, want: "the end of this pattern" } }
+        if s[at] == '[' { in_class = true }
+        if s[at] == ']' { in_class = false }
+        at += if s[at] == '\\' { 2 } else { 1 }
+    }
+    at += 1
+    while at < s.len() && is_name(s[at]) { at += 1 }
+    at
+}
+
+/// The end of a template piece, and whether `${` ends it.
+fn template_end(s: [u8], start: u64) -> (u64, bool) fails { Refused } {
+    let at = start + 1
+    while at < s.len() {
+        if s[at] == '`' { return (at + 1, false) }
+        if s[at] == '$' && at + 1 < s.len() && s[at + 1] == '{' { return (at + 2, true) }
+        at += if s[at] == '\\' { 2 } else { 1 }
+    }
+    fail Refused { at: start, want: "the end of this template" }
+}
+
+fn number_end(s: [u8], start: u64) -> u64 {
+    let at = start
+    while at < s.len() && (is_name(s[at]) || s[at] == '.' || ((s[at] == '-' || s[at] == '+') && (s[at - 1] == 'e' || s[at - 1] == 'E') && s[start + 1] != 'x')) { at += 1 }
+    at
+}
+
+fn holds(source: str, at: u64, mark: str) -> bool {
+    for i in 0..mark.len() {
+        if source.byte(at + i) != mark.byte(i) { return false }
+    }
+    true
+}
+
+fn mark_end(source: str, at: u64) -> u64 {
+    for mark in MARKS {
+        let end = at + mark.len()
+        if end <= source.len() && holds(source, at, mark) {
+            let choice = mark == "?." && end < source.len() && is_digit(source.byte(end))
+            if !choice { return end }
+        }
+    }
+    at + 1
+}
+
+/// Whether a `/` after these tokens starts a pattern and not a division.
+fn regex_ahead(source: str, done: Vec<Token>) -> bool {
+    if done.is_empty() { return true }
+    let last = done[done.len() - 1]
+    let text = source[last.start..last.end]
+    match last.kind {
+        .Word => among(text, BEFORE_REGEX)
+        .Mark => {
+            if text == "!" && done.len() > 1 {
+                let before = done[done.len() - 2]
+                let value = before.kind is .Word || source[before.start..before.end] == ")" || source[before.start..before.end] == "]"
+                return !(value && before.end == last.start)
+            }
+            !(text == ")" || text == "]" || text == "}")
+        }
+        .Head | .Middle => true
+        _ => false
+    }
+}
+
+pub fn read(source: str) -> Vec<Token> fails { Refused } {
+    let s = std.bytes.of_str(source)
+    let out: Vec<Token> = []
+    let open: Vec<u64> = []
+    let at: u64 = 0
+    if source.starts_with("#!") { at = std.bytes.find_byte(s, 0, s.len(), '\n') }
+    loop {
+        let wrapped = skip_blank(s, mut at)
+        if at >= s.len() {
+            out.push(Token { kind: .End, start: s.len(), end: s.len(), wrapped: true, mate: 0 })
+            break
+        }
+        let start = at
+        let c = s[at]
+        let kind: Kind = .Mark
+        let in_template = !open.is_empty() && (out[open[open.len() - 1]].kind is .Head | .Middle)
+        if is_digit(c) || (c == '.' && at + 1 < s.len() && is_digit(s[at + 1])) {
+            kind = .Number
+            at = number_end(s, at)
+        } else if is_name(c) || c == '\\' {
+            kind = .Word
+            while at < s.len() && is_name(s[at]) { at += 1 }
+        } else if c == '\'' || c == '"' {
+            kind = .Text
+            at = text_end(s, at)?
+        } else if c == '`' || (c == '}' && in_template) {
+            let (end, more) = template_end(s, at)?
+            at = end
+            kind = if c == '`' { if more { Kind.Head } else { Kind.Whole } } else if more { Kind.Middle } else { Kind.Tail }
+            if c == '}' { let _opened = open.pop()? catch { NotFound { .. } => 0 } }
+            if more { open.push(out.len()) }
+        } else if c == '/' && regex_ahead(source, out) {
+            kind = .Regex
+            at = regex_end(s, at)?
+        } else {
+            at = mark_end(source, at)
+            if c == '(' || c == '[' || c == '{' { open.push(out.len()) }
+            if c == ')' || c == ']' || c == '}' {
+                if open.is_empty() { fail Refused { at: start, want: "an opening bracket before this" } }
+                let first = open[open.len() - 1]
+                open.truncate(open.len() - 1)
+                out[first].mate = out.len()
+            }
+        }
+        out.push(Token { kind, start, end: at, wrapped, mate: 0 })
+    }
+    if !open.is_empty() { fail Refused { at: out[open[0]].start, want: "a closing bracket" } }
+    out
+}

@@ -1,0 +1,119 @@
+namespace bloodwork.shape
+
+/// What a property test asks for. JavaScript sends it, and turns the raw values into its own.
+pub enum Shape {
+    Whole { min: i64, max: i64 }
+    Flag
+    Pick(u64)
+    Same
+    List { min: u64, max: u64, of: Box<Shape> }
+    All(Vec<Shape>)
+    One(Vec<Shape>)
+}
+
+fn whole(v: std.json.Value, key: str) -> i64 fails { NotFound } {
+    let found = v.get(key)?
+    let .Some(n) = found.as_i64() else { fail NotFound {} }
+    n
+}
+
+fn many(v: std.json.Value) -> Vec<Shape> fails { NotFound } {
+    let of = v.get("of")?
+    let out: Vec<Shape> = []
+    for i in 0..of.len() { out.push(Shape.from_json(of.at(i)?)?) }
+    out
+}
+
+pub fn Shape.from_json(v: std.json.Value) -> Shape fails { NotFound } {
+    let kind = v.get("kind")?.as_str() ?? ""
+    match kind {
+        "whole" => .Whole { min: whole(v, "min")?, max: whole(v, "max")? }
+        "flag" => .Flag
+        "pick" => .Pick(whole(v, "count")?.to_u64())
+        "same" => .Same
+        "list" => .List { min: whole(v, "min")?.to_u64(), max: whole(v, "max")?.to_u64(), of: Box.new(Shape.from_json(v.get("of")?)?) }
+        "all" => .All(many(v)?)
+        "one" => .One(many(v)?)
+        _ => fail NotFound {}
+    }
+}
+
+/// Writes one random value as JSON. A pick is its index, and a choice is `[index, value]`.
+pub fn Shape.draw(s: Shape, mut t: std.Tape, mut out: str) {
+    match s {
+        .Whole { min, max } => out.push("${t.int_span(min, max)}")
+        .Flag => out.push(if t.bool() { "true" } else { "false" })
+        .Pick(count) => out.push("${t.pick(count)}")
+        .Same => out.push("0")
+        .List { min, max, of } => {
+            let slot = t.at
+            let count = t.uint_span(min, max)
+            out.push("[")
+            for i in 0..count {
+                if i > 0 { out.push(",") }
+                let start = t.at
+                of.view().draw(mut t, mut out)
+                t.mark(slot, start)
+            }
+            out.push("]")
+        }
+        .All(parts) => {
+            out.push("[")
+            for i in 0..parts.len() {
+                if i > 0 { out.push(",") }
+                parts[i].draw(mut t, mut out)
+            }
+            out.push("]")
+        }
+        .One(parts) => {
+            let choice = t.pick(parts.len())
+            out.push("[$choice,")
+            parts[choice].draw(mut t, mut out)
+            out.push("]")
+        }
+    }
+}
+
+/// Case number `i` uses seed `seed + i`, so one case can be made again on its own.
+pub fn cases(s: Shape, seed: u64, count: u64) -> str {
+    let out = ""
+    for i in 0..count {
+        let t = std.tape.fresh_biased(seed.wrapping_add(i))
+        s.draw(mut t, mut out)
+        out.push("\n")
+    }
+    out
+}
+
+fn kept(t: std.Tape) -> std.Tape {
+    let same = std.Tape.replaying_strict(t.used_draws())
+    same.spans = t.spans.clone()
+    same
+}
+
+/// Makes a failing case smaller. `verdicts` holds one letter for each smaller case tried so far: F when it
+/// still failed, P when it passed. Returns the next case to try, or `=` and the smallest one found.
+pub fn smaller(s: Shape, seed: u64, verdicts: str, budget: u64) -> str {
+    let first = std.tape.fresh_biased(seed)
+    let best = ""
+    s.draw(mut first, mut best)
+    let cursor = verify.ShrinkCursor.new(kept(first), budget)
+    let tried: u64 = 0
+    while verify.ShrinkCursor.next_candidate(mut cursor) is .Some(candidate) {
+        let t = std.Tape.replaying_strict(candidate.draws)
+        let case = ""
+        s.draw(mut t, mut case)
+        if t.bad is .Some(_) {
+            verify.ShrinkCursor.record_reject(mut cursor)
+            continue
+        }
+        if tried == verdicts.len() { return case }
+        if verdicts.byte(tried) == 'F' {
+            if verify.ShrinkCursor.record_tape(mut cursor, kept(t)) { best = move case }
+        } else {
+            verify.ShrinkCursor.record_reject(mut cursor)
+        }
+        tried += 1
+    }
+    "=$best"
+}

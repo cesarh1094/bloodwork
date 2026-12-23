@@ -1,0 +1,81 @@
+namespace bloodwork.suite
+
+const TIMES: str = "${bloodwork.settings.CACHE}/times.json"
+
+@derive(std.Json)
+struct Seen {
+    path: str
+    us: u64
+}
+
+struct Queue {
+    waiting: Vec<str>
+    files: Vec<bloodwork.TestFile>
+}
+
+/// Slowest known file last, because workers take from the end. New files run first.
+pub fn by_time(mut files: Vec<str>) needs { std.sys.Fs } {
+    let known: Map<str, u64> = Map.new()
+    let seen = try { std.json.decode<Vec<Seen>>(std.sys.Fs.read_text(TIMES)?)? } catch { std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => Vec.new<Seen>() }
+    for s in seen { known.insert(s.path.clone(), s.us) }
+    files.sort_by_key({ f => known.get(f) ?? std.u64.MAX })
+}
+
+fn remember(files: Vec<bloodwork.TestFile>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    bloodwork.translate.save(TIMES, std.json.encode([Seen { path: f.path.clone(), us: f.ms * 1000 } for f in files]))?
+}
+
+/// Failures come as name, message, name, message.
+fn pairs(texts: Vec<str>) -> Vec<bloodwork.Failure> {
+    [bloodwork.Failure { name: texts[2 * i].clone(), message: texts[2 * i + 1].clone() } for i in 0..texts.len() / 2]
+}
+
+fn work(queue: std.sync.Mutex<Queue>, setup: str, number: u64) needs { std.sys.Process, std.sys.Clock } {
+    let h = bloodwork.host.Host.new(setup, number)
+    loop {
+        let path = queue.with { mut q => q.waiting.pop() ?? "" }
+        if path.is_empty() { break }
+        let report = bloodwork.trial.first(mut h, 0, path, false, 2)
+        let failures = pairs(report.failures)
+        let failed_at_all = !failures.is_empty()
+        let failed = [f.name.len() for f in failures if f.name != bloodwork.trial.LOADING].len()
+        queue.with { mut q => q.files.push(bloodwork.TestFile {
+            path: path.clone()
+            ms: (report.load_us + report.run_us) / 1000
+            passed: report.times.len() - std.num.min(failed, report.times.len())
+            skipped: report.names.fold(0, { (n: u64, name: str) -> u64 => if name.is_empty() { n + 1 } else { n } })
+            failures: failures.clone()
+            retried: if failed_at_all { "" } else { report.retried.clone() }
+        }) }
+    }
+    bloodwork.host.finish(move h)
+}
+
+fn sum(numbers: Vec<u64>) -> u64 { numbers.fold(0, { (a: u64, b: u64) -> u64 => a + b }) }
+
+/// Runs every chosen test file once.
+pub fn all(o: bloodwork.Options) -> bloodwork.TestReport needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, bloodwork.Problem } {
+    let started = std.sys.Clock.now()
+    let w = bloodwork.workshop.open(o.settings)?
+    let tests = bloodwork.imports.tests(o.settings.tests, o.only)?
+    let _reached = w.stock(tests)?
+    by_time(mut tests)
+    let setup = w.note("", [], true)?
+    let count = std.num.min(w.workers, tests.len())
+    let queue = std.sync.Mutex.new(Queue { waiting: tests, files: [] })
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for i in 1..=count { tasks.push_linear(fork { work(queue, setup, i) }) }
+        Vec.drain_with(move tasks) { move task => std.tasks.Task.join_ok(move task) }
+    }
+    let Queue { files, .. } = std.sync.Mutex.into_inner(move queue)
+    if o.only.is_empty() { remember(files)? }
+    files.sort_by_key({ f => f.path.clone() })
+    bloodwork.TestReport {
+        passed: sum([f.passed for f in files])
+        failed: sum([f.failures.len() for f in files])
+        skipped: sum([f.skipped for f in files])
+        ms: (std.sys.Clock.now() - started) / 1_000_000
+        files
+    }
+}
