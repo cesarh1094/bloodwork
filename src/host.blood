@@ -13,6 +13,8 @@ pub struct Setup {
     pub blood: str
     /// Whole messages, and smaller cases for a failed property.
     pub details: bool
+    /// Only tests with this text in their full name.
+    pub name: str
     pub settings: bloodwork.settings.Settings
     pub aliases: Vec<bloodwork.settings.Alias>
 }

@@ -47,13 +47,14 @@ pub fn Workshop.stock(mut w: Workshop, tests: Vec<str>) -> Vec<str> needs { std.
 }
 
 /// Leaves a note with the settings for the Node processes, and says where it is.
-pub fn Workshop.note(w: Workshop, planted: str, changed: Vec<str>, details: bool) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+pub fn Workshop.note(w: Workshop, planted: str, changed: Vec<str>, details: bool, name: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let text = std.json.encode(bloodwork.host.Setup {
         js: "${w.root}/js"
         planted: planted.clone()
         changed: changed.clone()
         blood: std.sys.Process.self_path()?
         details
+        name: name.clone()
         settings: w.settings.clone()
         aliases: w.project.aliases.clone()
     })

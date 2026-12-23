@@ -49,7 +49,10 @@ jobs:
           git diff --exit-code
       - name: Tests of the Node helper
         working-directory: self
-        run: bloodwork
+        run: |
+          bloodwork
+          bloodwork --name "counts checks" | grep "^1 passed, 0 failed"
+          bloodwork --name "no such test" && exit 1 || [ $? = 2 ]
       - name: Example, tests then planted bugs
         working-directory: example
         run: |

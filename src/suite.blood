@@ -60,7 +60,7 @@ pub fn all(o: bloodwork.Options) -> bloodwork.TestReport needs { std.sys.Process
     let tests = bloodwork.imports.tests(o.settings.tests, o.only)?
     let _reached = w.stock(tests)?
     by_time(mut tests)
-    let setup = w.note("", [], true)?
+    let setup = w.note("", [], true, o.name)?
     let count = std.num.min(w.workers, tests.len())
     let queue = std.sync.Mutex.new(Queue { waiting: tests, files: [] })
     scope {
@@ -69,8 +69,9 @@ pub fn all(o: bloodwork.Options) -> bloodwork.TestReport needs { std.sys.Process
         Vec.drain_with(move tasks) { move task => std.tasks.Task.join_ok(move task) }
     }
     let Queue { files, .. } = std.sync.Mutex.into_inner(move queue)
-    if o.only.is_empty() { remember(files)? }
+    if o.only.is_empty() && o.name.is_empty() { remember(files)? }
     files.sort_by_key({ f => f.path.clone() })
+    if !o.name.is_empty() && files.all({ f => f.failures.is_empty() && f.passed == 0 }) { fail bloodwork.Problem { message: "No test has \"${o.name}\" in its name" } }
     bloodwork.TestReport {
         passed: sum([f.passed for f in files])
         failed: sum([f.failures.len() for f in files])

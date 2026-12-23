@@ -12,6 +12,7 @@ For other programs, as JSON:
   bloodwork js FILE..        each file as JavaScript
   bloodwork plant FILE..     each file with all its bugs in it, and a list of them
 
+  --name TEXT    run only the tests with this text in their name
   --workers N    how many Node processes to use
   --config FILE  settings to use instead of bloodwork.json
   --json         print a report other programs can read
@@ -23,6 +24,7 @@ struct Call {
     json: bool = false
     workers: u64 = 0
     config: str = bloodwork.settings.FILE
+    name: str = ""
     words: Vec<str> = []
 }
 
@@ -38,6 +40,11 @@ fn read_call(args: Vec<str>) -> Call fails { Problem } {
             "--workers" | "-w" => {
                 call.workers = std.num.parse_u64(value) ?? 0
                 if call.workers == 0 { fail Problem { message: "$word needs a number above 0" } }
+                at += 1
+            }
+            "--name" => {
+                if value.is_empty() { fail Problem { message: "$word needs a text" } }
+                call.name = value
                 at += 1
             }
             "--config" => {
@@ -60,15 +67,16 @@ fn handle(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Clock, std.sys.
     let first = args.get(0) ?? ""
     match first {
         "--help" | "-h" | "help" => std.sys.Stdio.write_out(HELP)?
-        "--version" | "-V" => std.sys.Stdio.write_out("0.1.0\n")?
+        "--version" | "-V" => std.sys.Stdio.write_out("0.1.1\n")?
         "js" => for file in args.slice(1, args.len()) { bloodwork.serving.translated(file)? }
         "plant" => std.sys.Stdio.write_out(std.json.encode(bloodwork.plant.everywhere(bloodwork.targets.read(args.slice(1, args.len()))?)?))?
         _ => {
             let call = read_call(args)?
             if call.config != bloodwork.settings.FILE && !std.sys.Fs.exists(call.config)? { fail Problem { message: "There is no ${call.config}" } }
-            let options = Options { only: call.words.clone(), settings: bloodwork.settings.read(call.config)?, progress: !call.json }
+            let options = Options { only: call.words.clone(), name: call.name.clone(), settings: bloodwork.settings.read(call.config)?, progress: !call.json }
             if call.workers > 0 { options.settings.workers = call.workers }
             if call.mutate {
+                if !call.name.is_empty() { fail Problem { message: "--name works without mutate only" } }
                 let report = mutate(options)?
                 std.sys.Stdio.write_out(if call.json { "${std.json.encode(report)}\n" } else { bloodwork.show.mutants(report) })?
                 return if report.undecided > 0 || report.skipped.any({ s => bloodwork.imports.is_test(s.path) }) { 1 } else { 0 }

@@ -36,6 +36,7 @@ It read `cart.ts`, changed `>=` to `>`, and every test still passed. So no test 
 
 ```sh
 bloodwork cart                  # test files with "cart" in their path
+bloodwork --name "free shipping" # tests with this text in their name
 bloodwork mutate src/cart.ts    # plant bugs in one file or folder
 bloodwork mutate src/cart.ts#total,shipping   # only in these functions
 bloodwork --json                # a report for other programs
@@ -86,7 +87,7 @@ From any language, run `bloodwork --json` or `bloodwork mutate --json` and read 
 From Blood, add the package and call it. [`src/api.blood`](src/api.blood) is the whole API:
 
 ```sh
-blood pkg add github:cesarh1094/bloodwork@v0.1.0 --caps Fs,Process,Clock,Stdio,Scheduler
+blood pkg add github:cesarh1094/bloodwork@v0.1.1 --caps Fs,Process,Clock,Stdio,Scheduler
 ```
 
 `--caps` lets it read files and start Node. Blood packages may do neither unless you say so.

@@ -234,7 +234,7 @@ pub fn all(o: bloodwork.Options) -> bloodwork.MutationReport needs { std.sys.Pro
     let garden = bloodwork.plant.everywhere(targets)?
     let planted = lay_out(w, garden, started)?
     defer { try { std.sys.Fs.remove_tree(planted)? } catch { std.sys.IoError { .. } => {} } }
-    let setup = w.note(planted, [f.clone() for f in garden.sources.keys()], false)?
+    let setup = w.note(planted, [f.clone() for f in garden.sources.keys()], false, "")?
 
     let known: Set<u64> = Set.new()
     for i in 0..garden.mutants.len() { let _new = known.insert(i) }

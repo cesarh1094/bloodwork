@@ -13,7 +13,7 @@ const { now, fullName } = suites;
 const HOOK = 'hook';
 const CLOSE_MS = 5000;
 const root = process.cwd();
-const { settings, details, ...built } = JSON.parse(
+const { settings, details, name, ...built } = JSON.parse(
   fs.readFileSync(process.argv[2], 'utf8')
 );
 const realSetTimeout = setTimeout;
@@ -217,6 +217,9 @@ const commands = {
       modules.load(file);
     } catch (error) {
       failure = { name: 'load', error };
+    }
+    for (const test of name ? suite.tests : []) {
+      test.skip ||= !fullName(test).includes(name);
     }
     return outcome(failure, {
       us: micros(started),
