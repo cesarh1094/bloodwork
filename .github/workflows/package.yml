@@ -27,6 +27,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: anomalyco/blood/.github/actions/setup-blood@2d107f137191b2c89b36998034017627a48fbf34 # v0.0.19
+        if: matrix.machine != 'linux-arm64'
+      - name: Blood for Linux arm64, which setup-blood does not know yet
+        if: matrix.machine == 'linux-arm64'
+        env:
+          FILE: blood-0.0.19-linux-arm64.tar.gz
+          SUM: 248d179c4d42c238a05ab8508b5de2c9ee32782290532274e8056393e46d1e90
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/$FILE" "https://github.com/anomalyco/blood/releases/download/v0.0.19/$FILE"
+          echo "$SUM  $RUNNER_TEMP/$FILE" | sha256sum -c
+          mkdir "$HOME/blood"
+          tar xzf "$RUNNER_TEMP/$FILE" -C "$HOME/blood"
+          dirname "$(find "$HOME/blood" -name blood -type f | head -1)" >> "$GITHUB_PATH"
       - name: Library for programs that run on every Linux
         if: matrix.target != ''
         run: sudo apt-get update -q && sudo apt-get install -qy musl-dev

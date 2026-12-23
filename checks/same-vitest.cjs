@@ -42,6 +42,7 @@ const output = join(temporary, 'report.json');
 const { stderr } = run(process.execPath, [
   vitest,
   'run',
+  '--allowOnly',
   '--reporter=json',
   `--outputFile=${output}`,
   ...files
