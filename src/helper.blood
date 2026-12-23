@@ -695,6 +695,7 @@ const modules = createModules({
   keepLoaded: settings.keepLoaded,
   replace: settings.replace,
   builtIn: {
+    jest: {},
     'fast-check': createProperties({
       blood: built.blood,
       explore: () => details,

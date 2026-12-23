@@ -1,3 +1,4 @@
+import 'jest';
 import { connect } from 'node:net';
 import fc from 'fast-check';
 
