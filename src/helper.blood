@@ -222,6 +222,306 @@ module.exports = ({
   });
 };
 "#### },
+        File { name: "config.cjs", text: r####"const { spawnSync } = require('node:child_process');
+const { existsSync, readFileSync, readdirSync, writeSync } = require('node:fs');
+const Module = require('node:module');
+const { cpus } = require('node:os');
+const { dirname, isAbsolute, join, relative, resolve } = require('node:path');
+const matches = require('./globs.cjs');
+const { settled } = require('./interop.cjs');
+
+/**
+ * Tells bloodwork about this machine and about the Vitest or Jest config of this project.
+ * Only settings that say which tests run, and how. The rest is for the real tools.
+ */
+const root = process.cwd();
+const [, , blood] = process.argv;
+const KINDS = ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs'];
+const TRANSLATED = /\.[cm]?[jt]s$/;
+const TOOLS = /^(vite|vitest|rollup|rolldown|webpack)(\/|$)|^@vitejs\/|^vite-|^@vitest\//;
+const list = (value) => (value === undefined || value === null ? [] : [value].flat());
+const isPlain = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** An alias may be written as an object or as a list. */
+const aliasList = (given) =>
+  Array.isArray(given)
+    ? given
+    : Object.entries(given ?? {}).map(([find, replacement]) => ({ find, replacement }));
+
+function merge(below, above) {
+  const out = { ...below };
+  for (const [key, value] of Object.entries(above ?? {})) {
+    if (key === 'alias' && out[key]) {
+      out[key] = [...aliasList(value), ...aliasList(out[key])];
+    } else if (Array.isArray(out[key]) && Array.isArray(value)) {
+      out[key] = [...out[key], ...value];
+    } else if (isPlain(out[key]) && isPlain(value)) {
+      out[key] = merge(out[key], value);
+    } else if (value !== undefined) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+const EXCLUDED = ['**/node_modules/**', '**/.git/**'];
+/** Plugins and other parts of build tools do nothing here. */
+const nothing = new Proxy(() => undefined, {
+  get: (_target, key) => (key === 'then' || typeof key === 'symbol' ? undefined : nothing),
+  apply: () => nothing
+});
+const same = (config) => config;
+const tools = {
+  __esModule: true,
+  default: nothing,
+  defineConfig: same,
+  defineProject: same,
+  defineWorkspace: same,
+  mergeConfig: (below, above) => merge(below, above),
+  configDefaults: { exclude: EXCLUDED, include: ['**/*.{test,spec}.?(c|m)[jt]s?(x)'] },
+  coverageConfigDefaults: { exclude: [], include: [] },
+  loadEnv: () => ({ ...process.env })
+};
+const toolkit = new Proxy(tools, { get: (own, key) => (key in own ? own[key] : nothing) });
+
+function translate(path) {
+  const { status, stdout, stderr } = spawnSync(blood, ['bloodwork:js', path], {
+    encoding: 'utf8',
+    maxBuffer: 1 << 28
+  });
+  if (status !== 0) {
+    throw new Error(stderr);
+  }
+  return JSON.parse(stdout);
+}
+
+const loadReal = Module._load;
+const findReal = Module._resolveFilename;
+Module._resolveFilename = (request, ...rest) => {
+  try {
+    return findReal(request, ...rest);
+  } catch (error) {
+    if (!/^\..*\.[cm]?js$/.test(request)) {
+      throw error;
+    }
+    return findReal(request.replace(/js$/, 'ts'), ...rest);
+  }
+};
+const compileReal = Module._extensions['.js'];
+const inProject = (path) => !path.includes('/node_modules/');
+Module._load = (request, ...rest) => (TOOLS.test(request) ? toolkit : loadReal(request, ...rest));
+for (const kind of KINDS) {
+  Module._extensions[`.${kind}`] = (module, path) => {
+    if (!inProject(path) || kind === 'cjs') {
+      compileReal(module, path);
+      return;
+    }
+    module.later = new Function(
+      'exports, require, module, __filename, __dirname',
+      `"use strict";{${translate(path)}
+}`
+    ).call(module.exports, module.exports, module.require.bind(module), module, path, dirname(path));
+  };
+}
+
+async function load(path, given) {
+  if (path.endsWith('.json')) {
+    return JSON.parse(readFileSync(path, 'utf8'));
+  }
+  const module = new Module(path, null);
+  module.filename = path;
+  module.paths = Module._nodeModulePaths(dirname(path));
+  await settled(() => module.load(path));
+  await module.later;
+  const found = module.exports?.default ?? module.exports;
+  return typeof found === 'function' ? found(given) : found;
+}
+
+const inside = (path) => relative(root, resolve(root, path));
+
+/** Every TypeScript file that `wanted` picks. */
+function walk(folder, wanted, out = []) {
+  for (const entry of readdirSync(join(root, folder), { withFileTypes: true })) {
+    const path = folder ? `${folder}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      if (entry.name !== 'node_modules' && entry.name !== '.git') {
+        walk(path, wanted, out);
+      }
+    } else if (/(?<!\.d)\.ts$/.test(path) && wanted(path)) {
+      out.push(path);
+    }
+  }
+  return out;
+}
+
+/** `^@/(.*)$` and the like, as `tsconfig.json` would write it. */
+function plainName(pattern) {
+  const [, body] = /^\^(.*)\$$/.exec(pattern) ?? [];
+  const name = body?.replace(/\((?:\.\*|\.\+)\)/, '*').replace(/\\([./@$-])/g, '$1');
+  return name && !/[\\()[\]?+^$|]|\*.*\*/.test(name) ? name : undefined;
+}
+const isPath = (target) => isAbsolute(target) || target.startsWith('.');
+
+function vitestAliases(given) {
+  const unread = [];
+  const aliases = aliasList(given).flatMap(({ find, replacement: target }) => {
+    const name = find instanceof RegExp ? plainName(find.source) : find;
+    if (name === undefined || typeof target !== 'string' || !isPath(target)) {
+      unread.push(String(find));
+      return [];
+    }
+    if (find instanceof RegExp) {
+      return [{ name, targets: [inside(target.replace(/\$1/, '*'))] }];
+    }
+    const to = inside(target);
+    const below = { name: `${name.replace(/\/$/, '')}/*`, targets: [`${to}/*`] };
+    return name.endsWith('/') ? [below] : [{ name, targets: [to] }, below];
+  });
+  return { aliases, unread };
+}
+
+function readVitest(config, unused) {
+  const { test = {}, resolve: resolving = {} } = config ?? {};
+  const { aliases, unread } = vitestAliases(resolving.alias);
+  const own = vitestAliases(test.alias);
+  unused.push(...['globalSetup', 'projects', 'workspace'].filter((name) => list(test[name]).length));
+  unused.push(...[...own.unread, ...unread].map((find) => `alias ${find}`));
+  if (list(resolving.conditions).length) {
+    unused.push('resolve.conditions');
+  }
+  if (![undefined, 'node'].includes(test.environment)) {
+    unused.push(`environment ${test.environment}`);
+  }
+  const folder = test.dir ?? test.root ?? config?.root;
+  const included = list(test.include);
+  const excluded = list(test.exclude);
+  const start = folder ? inside(folder) : '';
+  const isIn = matches(included.length ? included : tools.configDefaults.include);
+  const isOut = matches([...EXCLUDED, ...excluded]);
+  const seen = (path) => (start ? relative(start, path) : path);
+  return {
+    tests:
+      included.length || excluded.length || start
+        ? walk(start, (path) => isIn(seen(path)) && !isOut(seen(path)))
+        : [],
+    setup: list(test.setupFiles).map((path) => (isPath(path) ? inside(path) : path)),
+    aliases: [...own.aliases, ...aliases],
+    options: Object.fromEntries(
+      [
+        'testTimeout',
+        'hookTimeout',
+        'retry',
+        'clearMocks',
+        'mockReset',
+        'restoreMocks',
+        'unstubEnvs',
+        'unstubGlobals',
+        'env'
+      ]
+        .filter((name) => test[name] !== undefined)
+        .map((name) => [name, test[name]])
+    )
+  };
+}
+
+function readJest(config, unused, folder) {
+  const base = config.rootDir ? resolve(folder, config.rootDir) : folder;
+  const place = (path) => {
+    const full = path.replaceAll('<rootDir>', base);
+    return isPath(full) ? inside(full) : full;
+  };
+  unused.push(
+    ...['globalSetup', 'projects', 'preset', 'snapshotSerializers'].filter((name) => list(config[name]).length)
+  );
+  if (!/^(undefined|node|jest-environment-node)$/.test(String(config.testEnvironment))) {
+    unused.push(`testEnvironment ${config.testEnvironment}`);
+  }
+  const aliases = Object.entries(config.moduleNameMapper ?? {}).flatMap(([pattern, targets]) => {
+    const name = plainName(pattern);
+    const paths = list(targets).map((path) => path.replaceAll('<rootDir>', base).replace(/\$1/, '*'));
+    if (name === undefined || !paths.every(isPath)) {
+      unused.push(`moduleNameMapper ${pattern}`);
+      return [];
+    }
+    return [{ name, targets: paths.map(inside) }];
+  });
+  const roots = list(config.roots).map(place);
+  const globs = list(config.testMatch).map((glob) => glob.replaceAll('<rootDir>', base));
+  const ignored = list(config.testPathIgnorePatterns).map((text) => new RegExp(text.replaceAll('<rootDir>', base)));
+  const patterns = list(config.testRegex).map((text) => new RegExp(text));
+  const chosen = globs.length || patterns.length || ignored.length || roots.length || base !== root;
+  const isIn = matches(globs.length ? globs : ['**/__tests__/**/*.ts', '**/*.{test,spec}.ts']);
+  const wanted = (path) => {
+    const full = join(root, path);
+    return (patterns.length ? patterns.some((one) => one.test(full)) : isIn(full)) && !ignored.some((one) => one.test(full));
+  };
+  return {
+    tests: chosen ? (roots.length ? roots : [inside(base)]).flatMap((start) => walk(start, wanted)) : [],
+    setup: [...list(config.setupFiles), ...list(config.setupFilesAfterEnv)].map(place),
+    aliases,
+    options: Object.fromEntries(
+      Object.entries({
+        testTimeout: config.testTimeout,
+        clearMocks: config.clearMocks,
+        mockReset: config.resetMocks,
+        restoreMocks: config.restoreMocks
+      }).filter(([, value]) => value !== undefined)
+    )
+  };
+}
+
+const first = (name, kinds) => kinds.map((kind) => `${name}.${kind}`).find((path) => existsSync(join(root, path)));
+
+/** The config file this project has, and how to read it. */
+function find() {
+  const vitest = first('vitest.config', KINDS);
+  if (vitest) {
+    return { from: vitest, read: readVitest };
+  }
+  const vite = first('vite.config', KINDS);
+  if (vite && /\btest\s*:/.test(readFileSync(join(root, vite), 'utf8'))) {
+    return { from: vite, read: readVitest };
+  }
+  const jest = first('jest.config', [...KINDS, 'json']);
+  if (jest) {
+    return { from: jest, read: readJest };
+  }
+  const own = existsSync(join(root, 'package.json')) && JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).jest;
+  return typeof own === 'string'
+    ? { from: own, read: readJest }
+    : own && { from: 'package.json', read: readJest, config: own };
+}
+
+const EMPTY = { from: '', error: '', unused: [], tests: [], setup: [], aliases: [], options: '{}' };
+
+async function answer() {
+  const found = find();
+  if (!found) {
+    return EMPTY;
+  }
+  const { from, read, config } = found;
+  const unused = [];
+  try {
+    process.env.VITEST ??= 'true';
+    process.env.NODE_ENV ??= 'test';
+    const before = { ...process.env };
+    const path = join(root, from);
+    const value = config ?? (await load(path, { mode: 'test', command: 'serve' }));
+    const { options, ...rest } = read(value, unused, dirname(path));
+    const changed = Object.entries(process.env).filter(([name, text]) => before[name] !== text);
+    const env = { ...options.env, ...Object.fromEntries(changed) };
+    return { ...EMPTY, ...rest, from, unused, options: JSON.stringify({ ...options, env }) };
+  } catch (error) {
+    return { ...EMPTY, from, error: String(error?.message ?? error) };
+  }
+}
+
+answer().then((found) => {
+  const [node] = process.versions.node.split('.');
+  writeSync(1, `\n@${JSON.stringify({ node: Number(node), processors: cpus().length, ...found })}\n`);
+  process.exit(0);
+});
+"#### },
         File { name: "each.cjs", text: r####"const { format, inspect } = require('node:util');
 
 const PLACEHOLDER = /%[sdifjoOp]/;
@@ -1023,11 +1323,131 @@ async function prepare(work, { fixtures, block, context, made, cleanups, lateCle
 
 module.exports = { Fixtures, asked, prepare };
 "#### },
+        File { name: "globals.cjs", text: r####"/** Puts globals back between test files. What a package sets while it loads stays, because the package stays loaded. */
+module.exports = function watchGlobals() {
+  const all = () =>
+    new Map(
+      Reflect.ownKeys(globalThis).map((key) => [
+        key,
+        Object.getOwnPropertyDescriptor(globalThis, key)
+      ])
+    );
+  const isSame = (a, b) => a?.value === b?.value && a?.get === b?.get;
+  const kept = all();
+  return {
+    /** Runs `load`, and keeps the globals it makes. */
+    keep(load) {
+      const before = all();
+      try {
+        return load();
+      } finally {
+        for (const [key, now] of all()) {
+          if (!isSame(now, before.get(key))) {
+            kept.set(key, now);
+          }
+        }
+      }
+    },
+    reset() {
+      for (const [key, now] of all()) {
+        const before = kept.get(key);
+        if (!isSame(now, before) && now.configurable) {
+          if (before) {
+            Object.defineProperty(globalThis, key, before);
+          } else {
+            delete globalThis[key];
+          }
+        }
+      }
+      for (const [key, before] of kept) {
+        if (!Object.hasOwn(globalThis, key)) {
+          Object.defineProperty(globalThis, key, before);
+        }
+      }
+    }
+  };
+};
+"#### },
+        File { name: "globs.cjs", text: r####"const CLOSERS = { '(': ')', '{': '}' };
+
+/** Splits at the marks that are in no bracket. */
+function split(text, mark) {
+  const parts = [''];
+  let depth = 0;
+  for (const letter of text) {
+    if ('({'.includes(letter)) {
+      depth += 1;
+    } else if (')}'.includes(letter)) {
+      depth -= 1;
+    }
+    if (letter === mark && depth === 0) {
+      parts.push('');
+    } else {
+      parts[parts.length - 1] += letter;
+    }
+  }
+  return parts;
+}
+
+function closing(glob, open) {
+  let depth = 0;
+  for (let at = open; at < glob.length; at += 1) {
+    depth += glob[at] === glob[open] ? 1 : glob[at] === CLOSERS[glob[open]] ? -1 : 0;
+    if (depth === 0) {
+      return at;
+    }
+  }
+  return -1;
+}
+
+/** A glob as the text of a pattern: `**`, `*`, `?`, `[ab]`, `{a,b}`, `?(a|b)`, `*(a)`, `+(a)`, `@(a)` and `!(a)`. */
+function source(glob) {
+  let out = '';
+  for (let at = 0; at < glob.length; at += 1) {
+    const letter = glob[at];
+    const end = '?*+@!'.includes(letter) && glob[at + 1] === '(' ? closing(glob, at + 1) : -1;
+    if (end > 0) {
+      const inside = split(glob.slice(at + 2, end), '|').map(source).join('|');
+      out += letter === '!' ? `(?:(?!(?:${inside})(?:[./]|$))[^/]*)` : `(?:${inside})${letter === '@' ? '' : letter}`;
+      at = end;
+    } else if (letter === '{' && closing(glob, at) > 0) {
+      const close = closing(glob, at);
+      out += `(?:${split(glob.slice(at + 1, close), ',').map(source).join('|')})`;
+      at = close;
+    } else if (glob.startsWith('**/', at)) {
+      out += '(?:.*/)?';
+      at += 2;
+    } else if (glob.startsWith('**', at)) {
+      out += '.*';
+      at += 1;
+    } else if (letter === '*') {
+      out += '[^/]*';
+    } else if (letter === '?') {
+      out += '[^/]';
+    } else if (letter === '[' && glob.indexOf(']', at) > 0) {
+      const close = glob.indexOf(']', at);
+      out += glob.slice(at, close + 1).replace('[!', '[^');
+      at = close;
+    } else {
+      out += letter.replace(/[\\^$.|+()[\]{}]/, '\\$&');
+    }
+  }
+  return out;
+}
+
+/** Whether a path, seen from the project folder, fits one of the globs. */
+module.exports = (globs) => {
+  const patterns = globs.map((glob) => new RegExp(`^${source(glob.replace(/^\.\//, ''))}$`));
+  return (path) => patterns.some((pattern) => pattern.test(path));
+};
+"#### },
         File { name: "host.cjs", text: r####"require('./interop.cjs');
 const { Console } = require('node:console');
 const fs = require('node:fs');
+const { join } = require('node:path');
 const { createInterface } = require('node:readline');
 const { Writable } = require('node:stream');
+const watchGlobals = require('./globals.cjs');
 const createLoader = require('./load.cjs');
 const createModules = require('./modules.cjs');
 const guardNetwork = require('./network.cjs');
@@ -1039,9 +1459,11 @@ const { now, fullName } = suites;
 const HOOK = 'hook';
 const CLOSE_MS = 5000;
 const root = process.cwd();
-const { settings, details, name, ...built } = JSON.parse(
+const { settings, details, name, spots, ...built } = JSON.parse(
   fs.readFileSync(process.argv[2], 'utf8')
 );
+const options = JSON.parse(built.options);
+const onCi = !['', '0', 'false', undefined].includes(process.env.CI);
 const realSetTimeout = setTimeout;
 
 guardNetwork(settings.network);
@@ -1108,12 +1530,15 @@ globalThis.__cov = (...ids) => {
   }
 };
 let running;
+const world = watchGlobals();
 const modules = createModules({
+  world,
   root,
   compile: createLoader({ root, ...built }),
   aliases: built.aliases,
   keepLoaded: settings.keepLoaded,
   replace: settings.replace,
+  options,
   builtIn: {
     jest: {},
     'fast-check': createProperties({
@@ -1127,6 +1552,9 @@ const ofVitest = isVitestProject(root);
 if (ofVitest) {
   Object.assign(process.env, { ...ENV, ...process.env });
 }
+for (const [key, value] of Object.entries(options.env ?? {})) {
+  process.env[key] = String(value);
+}
 const environment = { ...process.env };
 const freeAll = async () => {
   if (settings.onTimeout) {
@@ -1136,7 +1564,8 @@ const freeAll = async () => {
 };
 const runner = suites.createRunner({
   defaultTimeout: () => modules.testTimeout,
-  onExpire: freeAll
+  onExpire: freeAll,
+  beforeTest: () => modules.freshen()
 });
 for (const kind of ['uncaughtException', 'unhandledRejection']) {
   process.on(kind, (error) => runner.interrupt(error));
@@ -1160,6 +1589,29 @@ function refuseBrowser(path) {
   if (wanted !== 'node') {
     throw new Error(`This file asks for ${wanted}. bloodwork runs tests in Node only`);
   }
+}
+
+/** A forgotten `.only` hides the other tests, so it must not pass on CI. */
+function refuseFocus() {
+  const find = (node) =>
+    node.only || node.mode === 'only' ? node : node.children?.map(find).find(Boolean);
+  const focused = onCi && find(suite.top);
+  if (focused) {
+    throw new Error(`Line ${focused.lines[0] ?? '?'} has .only, so CI would leave out the other tests`);
+  }
+}
+
+/** The tests made on the first of these lines that has any. `lines` is from, to, from, to. */
+function testsAt(lines) {
+  for (let at = 0; at < lines.length; at += 2) {
+    const isHere = (node) =>
+      node && (node.lines?.some((line) => line >= lines[at] && line <= lines[at + 1]) || isHere(node.parent));
+    const found = suite.tests.filter(isHere);
+    if (found.length) {
+      return found;
+    }
+  }
+  return [];
 }
 
 let file;
@@ -1248,12 +1700,16 @@ const commands = {
     vitest?.reset();
     modules.reset({ vendor: command.vendor });
     restoreEnvironment();
+    world.reset();
     file = command.file;
     activate(command);
     planted.test = undefined;
-    const { suite: collected, globals } = suites.createCollector();
+    const spot = spots.find((one) => one.file === file);
+    const { suite: collected, globals } = suites.createCollector(
+      onCi || spot ? () => suites.linesOf(join(root, file)) : undefined
+    );
     suite = collected;
-    vitest = createVitest({ root, suite, fileName: () => file });
+    vitest = createVitest({ root, suite, options, fileName: () => file });
     const { vi } = modules.useVitest(vitest);
     Object.assign(
       globalThis,
@@ -1267,11 +1723,18 @@ const commands = {
       await modules.loadSetup(settings.setup);
       await modules.enter(file);
       await vitest.finish();
+      refuseFocus();
     } catch (error) {
       failure = { name: 'load', error };
     }
     for (const test of name ? suite.tests : []) {
       test.skip ||= !fullName(test).includes(name);
+    }
+    if (spot) {
+      const chosen = new Set(spot.around.flatMap(testsAt));
+      for (const test of suite.tests) {
+        test.skip ||= !chosen.has(test);
+      }
     }
     return outcome(failure, {
       us: micros(started),
@@ -1538,11 +2001,12 @@ module.exports = function createLoader({ root, js, planted, changed, blood }) {
       const fresh = withBugs.has(name) || age(file) >= age(path);
       const code = fresh ? fs.readFileSync(file, 'utf8') : translate(path);
       const key = createHash('sha1')
-        .update(`${process.version} ${path} ${code}`)
+        .update(`${process.version} block ${path} ${code}`)
         .digest();
       const stored = fresh ? read(`${file}.bin`) : undefined;
       const known = stored?.subarray(0, key.length).equals(key);
-      const script = new vm.Script(`(function (${WRAPPER}) {${code}\n})`, {
+      // The inner block lets a file declare its own `__dirname` or `require`.
+      const script = new vm.Script(`(function (${WRAPPER}) {"use strict";{${code}\n}})`, {
         filename: path,
         cachedData: known ? stored.subarray(key.length) : undefined
       });
@@ -1863,6 +2327,8 @@ module.exports = function createModules({
   aliases,
   keepLoaded,
   replace,
+  options,
+  world,
   builtIn
 }) {
   const kept = new Set(keepLoaded.map((path) => join(root, path)));
@@ -1886,6 +2352,8 @@ module.exports = function createModules({
   let entry;
   let vendorMocked = false;
   let sharedMocks = true;
+  /** A package is loading, and with it the packages it needs. */
+  let keeping = false;
 
   /** Where Node finds this path. `./a.js` may also mean `./a.ts`, and undefined means nowhere. */
   const locate = (path, parent, rest) => {
@@ -2047,7 +2515,15 @@ module.exports = function createModules({
         return requireMock(path, request, parent);
       }
     }
-    return loadReal(request, parent, isMain);
+    if (keeping || Module._cache[path] || isApp(path) || Module.isBuiltin(path)) {
+      return loadReal(request, parent, isMain);
+    }
+    keeping = true;
+    try {
+      return world.keep(() => loadReal(request, parent, isMain));
+    } finally {
+      keeping = false;
+    }
   };
 
   const jestFor = (module) => {
@@ -2195,7 +2671,18 @@ module.exports = function createModules({
   };
 
   const api = {
-    testTimeout: 5000,
+    testTimeout: options.testTimeout ?? 5000,
+    /** What a Jest config may ask for before each test. */
+    freshen: () => {
+      if (options.restoreMocks) {
+        mocker.restoreAllMocks();
+      }
+      if (options.mockReset) {
+        mocker.resetAllMocks();
+      } else if (options.clearMocks) {
+        mocker.clearAllMocks();
+      }
+    },
     rewired: () => Module.prototype.require !== plainRequire,
     /** A file of the project, or a package. */
     load: (path) => {
@@ -2228,7 +2715,7 @@ module.exports = function createModules({
       waiting.clear();
       forget(vendor || vendorMocked);
       vendorMocked = false;
-      api.testTimeout = 5000;
+      api.testTimeout = options.testTimeout ?? 5000;
     },
     globalJest: jestFor(inRoot)
   };
@@ -3236,12 +3723,27 @@ const block = (name, parent) => ({
   only: Boolean(parent?.only)
 });
 
-function createCollector() {
+/** The lines of `path` that are being run right now, innermost first. */
+function linesOf(path) {
+  const { stackTraceLimit } = Error;
+  Error.stackTraceLimit = 50;
+  const { stack } = new Error();
+  Error.stackTraceLimit = stackTraceLimit;
+  return stack.split('\n').flatMap((line) => {
+    const [, number] = line.includes(path) ? /:(\d+):\d+\)?$/.exec(line) ?? [] : [];
+    return number ? [Number(number)] : [];
+  });
+}
+
+/** `where` gives the lines a block or a test is made on. */
+function createCollector(where = () => []) {
   const top = block('', undefined);
-  const suite = { top, current: top, tests: [], focused: false };
+  const suite = { top, current: top, tests: [], focused: false, where };
 
   const describing = (flags) => (name, body) => {
-    const next = Object.assign(block(String(name), suite.current), flags);
+    const next = Object.assign(block(String(name), suite.current), flags, {
+      lines: suite.where()
+    });
     suite.current.children.push(next);
     suite.current = next;
     try {
@@ -3260,6 +3762,7 @@ function createCollector() {
       index: suite.tests.length,
       skip: suite.current.skip,
       only: suite.current.only,
+      lines: suite.where(),
       ...flags
     };
     suite.current.children.push(test);
@@ -3332,7 +3835,7 @@ const finishTallyOf = (test) => {
   }
 };
 
-function createRunner({ defaultTimeout, onExpire }) {
+function createRunner({ defaultTimeout, onExpire, beforeTest = () => undefined }) {
   let interrupt;
 
   function call(step, label, limit) {
@@ -3365,6 +3868,7 @@ function createRunner({ defaultTimeout, onExpire }) {
     if (test.runWith) {
       return test.runWith((step, label) => call(step, label, limit));
     }
+    beforeTest();
     const blocks = chain(test.parent);
     let failure;
     const attempt = async (step, label) => {
@@ -3451,6 +3955,7 @@ module.exports = {
   createRunner,
   enabled,
   fullName,
+  linesOf,
   now
 };
 "#### },
@@ -4463,6 +4968,7 @@ module.exports = function createVitestSuite({ suite, block, config, checks, setR
     const parent = suite.current;
     const node = Object.assign(block(nameOf(name), parent), {
       build: run,
+      lines: suite.where(),
       mode: run ? modeOf(flags, options) : 'todo',
       options: { ...parent.options, ...defined(options) }
     });
@@ -4480,6 +4986,7 @@ module.exports = function createVitestSuite({ suite, block, config, checks, setR
       test: true,
       name: nameOf(name),
       parent,
+      lines: suite.where(),
       index: suite.tests.length,
       options: merged,
       fails: flags.fails ?? merged.fails,
@@ -4964,9 +5471,9 @@ const anyType = new Proxy(() => undefined, {
 });
 
 /** Everything `vitest` exports, made anew for each test file. */
-function createVitest({ root, suite, fileName }) {
+function createVitest({ root, suite, fileName, options }) {
   let running;
-  const defaults = { testTimeout: 5000, hookTimeout: 10000, clearMocks: clearsMocks(root) };
+  const defaults = { testTimeout: 5000, hookTimeout: 10000, clearMocks: clearsMocks(root), ...options };
   const config = { ...defaults };
   const spies = createSpies();
   const checks = createExpect({ root, runningTest: () => running });

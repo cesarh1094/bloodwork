@@ -53,9 +53,15 @@ jobs:
           bloodwork
           bloodwork --name "counts checks" | grep "^1 passed, 0 failed"
           bloodwork --name "no such test" && exit 1 || [ $? = 2 ]
-      - name: Tests written for Vitest
+      - name: Projects with only a Vitest or a Jest config
+        run: |
+          (cd self/vitest && CI= bloodwork)
+          (cd self/jest && bloodwork)
+      - name: A forgotten .only fails on CI
         working-directory: self/vitest
-        run: bloodwork
+        run: |
+          bloodwork focus > "$RUNNER_TEMP/focus.txt" && exit 1 || [ $? = 1 ]
+          grep "Line 4 has .only" "$RUNNER_TEMP/focus.txt"
       - name: Example, tests then planted bugs
         working-directory: example
         run: |
@@ -85,13 +91,13 @@ jobs:
         working-directory: checks
         run: |
           node same-vitest.cjs ../self/vitest
-          node same-vitest.cjs ../self/vitest --config failing/bloodwork.json
+          node same-vitest.cjs ../self/failing
       - name: Same planted bugs as Stryker
         working-directory: checks
         run: node same-bugs.cjs ../example/src/*.ts ../self/src/*.ts ../self/vitest/src/{bank,clock,shop}.ts
       - name: Same JavaScript as TypeScript
         working-directory: checks
-        run: node same-javascript.cjs ../example/src/*.ts ../self/src/*.ts ../self/vitest/src/{bank,checks,clock,focus,order,shop,spies,timers}*.ts
+        run: node same-javascript.cjs ../example/src/*.ts ../self/src/*.ts ../self/vitest/src/{bank,checks,clock,config,focus,order,shop,spies,timers}*.ts
       - name: Random broken files never crash the parser
         env:
           BLOOD_TEST_TIMEOUT_MS: 120000

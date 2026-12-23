@@ -44,11 +44,12 @@ module.exports = function createLoader({ root, js, planted, changed, blood }) {
       const fresh = withBugs.has(name) || age(file) >= age(path);
       const code = fresh ? fs.readFileSync(file, 'utf8') : translate(path);
       const key = createHash('sha1')
-        .update(`${process.version} ${path} ${code}`)
+        .update(`${process.version} block ${path} ${code}`)
         .digest();
       const stored = fresh ? read(`${file}.bin`) : undefined;
       const known = stored?.subarray(0, key.length).equals(key);
-      const script = new vm.Script(`(function (${WRAPPER}) {${code}\n})`, {
+      // The inner block lets a file declare its own `__dirname` or `require`.
+      const script = new vm.Script(`(function (${WRAPPER}) {"use strict";{${code}\n}})`, {
         filename: path,
         cachedData: known ? stored.subarray(key.length) : undefined
       });

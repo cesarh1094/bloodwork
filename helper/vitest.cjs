@@ -122,9 +122,9 @@ const anyType = new Proxy(() => undefined, {
 });
 
 /** Everything `vitest` exports, made anew for each test file. */
-function createVitest({ root, suite, fileName }) {
+function createVitest({ root, suite, fileName, options }) {
   let running;
-  const defaults = { testTimeout: 5000, hookTimeout: 10000, clearMocks: clearsMocks(root) };
+  const defaults = { testTimeout: 5000, hookTimeout: 10000, clearMocks: clearsMocks(root), ...options };
   const config = { ...defaults };
   const spies = createSpies();
   const checks = createExpect({ root, runningTest: () => running });

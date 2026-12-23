@@ -227,14 +227,14 @@ fn watch(state: std.sync.Mutex<bloodwork.plan.State>, total: u64) needs { std.sy
 pub fn all(o: bloodwork.Options) -> bloodwork.MutationReport needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, bloodwork.Problem } {
     let started = std.sys.Clock.now()
     let w = bloodwork.workshop.open(o.settings)?
-    let tests = bloodwork.imports.tests(o.settings.tests, [])?
+    let tests = bloodwork.imports.tests(w.settings.tests, [])?
     let reached = w.stock(tests)?
     let wanted = if o.only.is_empty() { o.settings.mutate.clone() } else { o.only.clone() }
     let targets = if wanted.is_empty() { reached_sources(w, reached) } else { bloodwork.targets.read(wanted)? }
     let garden = bloodwork.plant.everywhere(targets)?
     let planted = lay_out(w, garden, started)?
     defer { try { std.sys.Fs.remove_tree(planted)? } catch { std.sys.IoError { .. } => {} } }
-    let setup = w.note(planted, [f.clone() for f in garden.sources.keys()], false, "")?
+    let setup = w.note(planted, [f.clone() for f in garden.sources.keys()], false, "", [])?
 
     let known: Set<u64> = Set.new()
     for i in 0..garden.mutants.len() { let _new = known.insert(i) }

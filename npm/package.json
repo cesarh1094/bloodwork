@@ -1,0 +1,13 @@
+{
+  "name": "bloodwork",
+  "version": "0.3.0",
+  "description": "Runs your TypeScript tests, Jest or Vitest, and finds the bugs they would miss.",
+  "keywords": ["test", "vitest", "jest", "mutation-testing", "property-based-testing", "typescript"],
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/cesarh1094/bloodwork.git" },
+  "homepage": "https://github.com/cesarh1094/bloodwork#readme",
+  "bin": { "bloodwork": "bloodwork.cjs" },
+  "files": ["bloodwork.cjs", "programs", "NOTICE"],
+  "engines": { "node": ">=18" },
+  "os": ["darwin", "linux"]
+}

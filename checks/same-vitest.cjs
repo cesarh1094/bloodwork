@@ -1,13 +1,22 @@
 const { spawnSync } = require('node:child_process');
-const { mkdtempSync, readFileSync, rmSync } = require('node:fs');
+const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } = require('node:fs');
 const { tmpdir } = require('node:os');
-const { join, relative, resolve } = require('node:path');
+const { dirname, join, relative, resolve } = require('node:path');
 
 const [folder, ...options] = process.argv.slice(2);
 const root = resolve(folder);
 const bloodwork = resolve(__dirname, '../build/bloodwork');
 const vitest = join(__dirname, 'node_modules/vitest/vitest.mjs');
-const environment = { ...process.env, NO_COLOR: '1' };
+const environment = { ...process.env, NO_COLOR: '1', CI: '' };
+
+// A config file imports these from its own project.
+for (const name of ['vitest', 'vite']) {
+  const link = join(root, 'node_modules', name);
+  if (!existsSync(link)) {
+    mkdirSync(dirname(link), { recursive: true });
+    symlinkSync(join(__dirname, 'node_modules', name), link);
+  }
+}
 
 /** Runs a folder's tests with Vitest and with bloodwork. Every file must have the same counts and the same failing tests. */
 function run(command, args) {
@@ -33,7 +42,6 @@ const output = join(temporary, 'report.json');
 const { stderr } = run(process.execPath, [
   vitest,
   'run',
-  '--allowOnly',
   '--reporter=json',
   `--outputFile=${output}`,
   ...files

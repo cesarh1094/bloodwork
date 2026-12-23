@@ -4,6 +4,7 @@ const HELP: str = r"bloodwork runs your TypeScript tests, and finds the bugs the
 
   bloodwork                  run every *.test.ts and *.spec.ts
   bloodwork money            run the test files with money in their path
+  bloodwork money:12         run the test on line 12
   bloodwork mutate           plant bugs, one at a time, in what the tests import
   bloodwork mutate src/a.ts  plant bugs in one file or folder
 
@@ -67,7 +68,7 @@ fn handle(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Clock, std.sys.
     let first = args.get(0) ?? ""
     match first {
         "--help" | "-h" | "help" => std.sys.Stdio.write_out(HELP)?
-        "--version" | "-V" => std.sys.Stdio.write_out("0.2.0\n")?
+        "--version" | "-V" => std.sys.Stdio.write_out("0.3.0\n")?
         "js" => for file in args.slice(1, args.len()) { bloodwork.serving.translated(file)? }
         "plant" => std.sys.Stdio.write_out(std.json.encode(bloodwork.plant.everywhere(bloodwork.targets.read(args.slice(1, args.len()))?)?))?
         _ => {

@@ -1,8 +1,10 @@
 require('./interop.cjs');
 const { Console } = require('node:console');
 const fs = require('node:fs');
+const { join } = require('node:path');
 const { createInterface } = require('node:readline');
 const { Writable } = require('node:stream');
+const watchGlobals = require('./globals.cjs');
 const createLoader = require('./load.cjs');
 const createModules = require('./modules.cjs');
 const guardNetwork = require('./network.cjs');
@@ -14,9 +16,11 @@ const { now, fullName } = suites;
 const HOOK = 'hook';
 const CLOSE_MS = 5000;
 const root = process.cwd();
-const { settings, details, name, ...built } = JSON.parse(
+const { settings, details, name, spots, ...built } = JSON.parse(
   fs.readFileSync(process.argv[2], 'utf8')
 );
+const options = JSON.parse(built.options);
+const onCi = !['', '0', 'false', undefined].includes(process.env.CI);
 const realSetTimeout = setTimeout;
 
 guardNetwork(settings.network);
@@ -83,12 +87,15 @@ globalThis.__cov = (...ids) => {
   }
 };
 let running;
+const world = watchGlobals();
 const modules = createModules({
+  world,
   root,
   compile: createLoader({ root, ...built }),
   aliases: built.aliases,
   keepLoaded: settings.keepLoaded,
   replace: settings.replace,
+  options,
   builtIn: {
     jest: {},
     'fast-check': createProperties({
@@ -102,6 +109,9 @@ const ofVitest = isVitestProject(root);
 if (ofVitest) {
   Object.assign(process.env, { ...ENV, ...process.env });
 }
+for (const [key, value] of Object.entries(options.env ?? {})) {
+  process.env[key] = String(value);
+}
 const environment = { ...process.env };
 const freeAll = async () => {
   if (settings.onTimeout) {
@@ -111,7 +121,8 @@ const freeAll = async () => {
 };
 const runner = suites.createRunner({
   defaultTimeout: () => modules.testTimeout,
-  onExpire: freeAll
+  onExpire: freeAll,
+  beforeTest: () => modules.freshen()
 });
 for (const kind of ['uncaughtException', 'unhandledRejection']) {
   process.on(kind, (error) => runner.interrupt(error));
@@ -135,6 +146,29 @@ function refuseBrowser(path) {
   if (wanted !== 'node') {
     throw new Error(`This file asks for ${wanted}. bloodwork runs tests in Node only`);
   }
+}
+
+/** A forgotten `.only` hides the other tests, so it must not pass on CI. */
+function refuseFocus() {
+  const find = (node) =>
+    node.only || node.mode === 'only' ? node : node.children?.map(find).find(Boolean);
+  const focused = onCi && find(suite.top);
+  if (focused) {
+    throw new Error(`Line ${focused.lines[0] ?? '?'} has .only, so CI would leave out the other tests`);
+  }
+}
+
+/** The tests made on the first of these lines that has any. `lines` is from, to, from, to. */
+function testsAt(lines) {
+  for (let at = 0; at < lines.length; at += 2) {
+    const isHere = (node) =>
+      node && (node.lines?.some((line) => line >= lines[at] && line <= lines[at + 1]) || isHere(node.parent));
+    const found = suite.tests.filter(isHere);
+    if (found.length) {
+      return found;
+    }
+  }
+  return [];
 }
 
 let file;
@@ -223,12 +257,16 @@ const commands = {
     vitest?.reset();
     modules.reset({ vendor: command.vendor });
     restoreEnvironment();
+    world.reset();
     file = command.file;
     activate(command);
     planted.test = undefined;
-    const { suite: collected, globals } = suites.createCollector();
+    const spot = spots.find((one) => one.file === file);
+    const { suite: collected, globals } = suites.createCollector(
+      onCi || spot ? () => suites.linesOf(join(root, file)) : undefined
+    );
     suite = collected;
-    vitest = createVitest({ root, suite, fileName: () => file });
+    vitest = createVitest({ root, suite, options, fileName: () => file });
     const { vi } = modules.useVitest(vitest);
     Object.assign(
       globalThis,
@@ -242,11 +280,18 @@ const commands = {
       await modules.loadSetup(settings.setup);
       await modules.enter(file);
       await vitest.finish();
+      refuseFocus();
     } catch (error) {
       failure = { name: 'load', error };
     }
     for (const test of name ? suite.tests : []) {
       test.skip ||= !fullName(test).includes(name);
+    }
+    if (spot) {
+      const chosen = new Set(spot.around.flatMap(testsAt));
+      for (const test of suite.tests) {
+        test.skip ||= !chosen.has(test);
+      }
     }
     return outcome(failure, {
       us: micros(started),

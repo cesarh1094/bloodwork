@@ -8,17 +8,13 @@ One small program, written in [Blood](https://github.com/anomalyco/blood). It do
 
 ## Use it
 
-You need Node 18 or newer, and [Blood](https://github.com/anomalyco/blood) to build it once.
+In any TypeScript project, with Node 18 or newer:
 
 ```sh
-git clone https://github.com/cesarh1094/bloodwork && cd bloodwork && ./install.sh
-```
+npm install --save-dev https://github.com/cesarh1094/bloodwork/releases/latest/download/bloodwork.tgz
 
-Then, in any project:
-
-```sh
-bloodwork           # run every *.test.ts and *.spec.ts
-bloodwork mutate    # plant bugs, and list the ones no test notices
+npx bloodwork           # run every *.test.ts and *.spec.ts
+npx bloodwork mutate    # plant bugs, and list the ones no test notices
 ```
 
 That is all. A run looks like this:
@@ -36,11 +32,14 @@ It read `cart.ts`, changed `>=` to `>`, and every test still passed. So no test 
 
 ```sh
 bloodwork cart                  # test files with "cart" in their path
+bloodwork cart:12               # the test on line 12
 bloodwork --name "free shipping" # tests with this text in their name
 bloodwork mutate src/cart.ts    # plant bugs in one file or folder
 bloodwork mutate src/cart.ts#total,shipping   # only in these functions
 bloodwork --json                # a report for other programs
 ```
+
+A forgotten `.only` fails when `CI` is set, because it hides the other tests.
 
 It ends with 1 when a test failed, also without a bug in the code, 2 when it could not run, and 0 otherwise. A missed bug is news, not a failure.
 
@@ -79,7 +78,9 @@ For types in your editor, add `@types/jest` or `vitest`, and `fast-check`, as de
 
 ## Settings
 
-You may not need any. If you do, put them in `bloodwork.json`:
+You may not need any. bloodwork reads the Vitest or Jest config you have: which tests, setup files, aliases, timeouts, environment and mock options. Parts it cannot use, such as `globalSetup`, it names.
+
+No such config, or want something else here? Use `bloodwork.json`. What it says goes first:
 
 | Name | What it does |
 | --- | --- |
@@ -102,7 +103,7 @@ From any language, run `bloodwork --json` or `bloodwork mutate --json` and read 
 From Blood, add the package and call it. [`src/api.blood`](src/api.blood) is the whole API:
 
 ```sh
-blood pkg add github:cesarh1094/bloodwork@v0.2.0 --caps Fs,Process,Clock,Stdio,Scheduler
+blood pkg add github:cesarh1094/bloodwork@v0.3.0 --caps Fs,Process,Clock,Stdio,Scheduler
 ```
 
 `--caps` lets it read files and start Node. Blood packages may do neither unless you say so.
@@ -137,14 +138,18 @@ Tests are JavaScript, so something has to run them: a small helper (`helper/*.cj
 - Not supported: decorators, `namespace` with values in it, `fc.chain`. You get a clear message, not a wrong result.
 - Snapshots work in Vitest tests only, and are compared, never written. Let Vitest write them.
 - `__mocks__` folders work only with an explicit `jest.mock()`.
-- For Vitest tests: `vitest.config` is not read. Put aliases in `tsconfig.json`, setup files in `bloodwork.json`, and options such as `restoreMocks` in `vi.setConfig()` in a setup file. `vi.mock()` must stand at the top level. `it.concurrent` tests run one by one. `jsdom` and `happy-dom` are not supported.
+- From a Vitest or Jest config, not used: `projects`, `globalSetup`, presets, plugins, and aliases with a pattern harder than `^@/(.*)$`.
+- For Vitest tests: `vi.mock()` must stand at the top level. `it.concurrent` tests run one by one. `jsdom` and `happy-dom` are not supported.
 - A test that checks the source text of a function can differ, because nothing is reformatted.
 - Tested on macOS (Apple silicon) and Linux. No Windows.
 - Blood is young and still changes. This version is built with Blood 0.0.19, set in `package.blood`.
 
 ## Work on it
 
+To build it you need [Blood](https://github.com/anomalyco/blood).
+
 ```sh
+./install.sh                  # build it, into ~/.local/bin
 blood test                    # the Blood tests
 cd self && bloodwork          # tests of the Node helper, run by bloodwork itself
 blood run tools/embed.blood   # after a change in helper/

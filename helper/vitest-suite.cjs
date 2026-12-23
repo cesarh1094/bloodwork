@@ -93,6 +93,7 @@ module.exports = function createVitestSuite({ suite, block, config, checks, setR
     const parent = suite.current;
     const node = Object.assign(block(nameOf(name), parent), {
       build: run,
+      lines: suite.where(),
       mode: run ? modeOf(flags, options) : 'todo',
       options: { ...parent.options, ...defined(options) }
     });
@@ -110,6 +111,7 @@ module.exports = function createVitestSuite({ suite, block, config, checks, setR
       test: true,
       name: nameOf(name),
       parent,
+      lines: suite.where(),
       index: suite.tests.length,
       options: merged,
       fails: flags.fails ?? merged.fails,

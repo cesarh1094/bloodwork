@@ -15,12 +15,27 @@ const block = (name, parent) => ({
   only: Boolean(parent?.only)
 });
 
-function createCollector() {
+/** The lines of `path` that are being run right now, innermost first. */
+function linesOf(path) {
+  const { stackTraceLimit } = Error;
+  Error.stackTraceLimit = 50;
+  const { stack } = new Error();
+  Error.stackTraceLimit = stackTraceLimit;
+  return stack.split('\n').flatMap((line) => {
+    const [, number] = line.includes(path) ? /:(\d+):\d+\)?$/.exec(line) ?? [] : [];
+    return number ? [Number(number)] : [];
+  });
+}
+
+/** `where` gives the lines a block or a test is made on. */
+function createCollector(where = () => []) {
   const top = block('', undefined);
-  const suite = { top, current: top, tests: [], focused: false };
+  const suite = { top, current: top, tests: [], focused: false, where };
 
   const describing = (flags) => (name, body) => {
-    const next = Object.assign(block(String(name), suite.current), flags);
+    const next = Object.assign(block(String(name), suite.current), flags, {
+      lines: suite.where()
+    });
     suite.current.children.push(next);
     suite.current = next;
     try {
@@ -39,6 +54,7 @@ function createCollector() {
       index: suite.tests.length,
       skip: suite.current.skip,
       only: suite.current.only,
+      lines: suite.where(),
       ...flags
     };
     suite.current.children.push(test);
@@ -111,7 +127,7 @@ const finishTallyOf = (test) => {
   }
 };
 
-function createRunner({ defaultTimeout, onExpire }) {
+function createRunner({ defaultTimeout, onExpire, beforeTest = () => undefined }) {
   let interrupt;
 
   function call(step, label, limit) {
@@ -144,6 +160,7 @@ function createRunner({ defaultTimeout, onExpire }) {
     if (test.runWith) {
       return test.runWith((step, label) => call(step, label, limit));
     }
+    beforeTest();
     const blocks = chain(test.parent);
     let failure;
     const attempt = async (step, label) => {
@@ -230,5 +247,6 @@ module.exports = {
   createRunner,
   enabled,
   fullName,
+  linesOf,
   now
 };

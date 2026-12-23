@@ -15,6 +15,10 @@ pub struct Setup {
     pub details: bool
     /// Only tests with this text in their full name.
     pub name: str
+    /// Only the tests on these lines, in the files that are named here.
+    pub spots: Vec<bloodwork.pick.Spot>
+    /// What the project's Vitest or Jest config says about running a test, as JSON.
+    pub options: str
     pub settings: bloodwork.settings.Settings
     pub aliases: Vec<bloodwork.settings.Alias>
 }

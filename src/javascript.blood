@@ -25,6 +25,8 @@ struct Work {
     global_vi: Set<str>
     /// The file may wait at its top level, so it becomes a generator, where `yield` waits.
     waits: bool
+    /// What loads a module. A file may use the name `require` for itself.
+    require: str
     /// How many functions this place is inside.
     inside: u64
     /// The calls that `lift_vitest` moves, so any other one is out of place.
@@ -148,7 +150,7 @@ fn walk(t: bloodwork.tree.Tree, n: u64, mut w: Work) {
     let node = t.nodes[n]
     if node.kind is .Opaque && node.flag { return }
     if node.kind is .Name { refer(t, n, mut w) }
-    if node.kind is .Plain && t.text(n) == "import.meta" { w.put(node.start, node.end, "__meta(__filename)") }
+    if node.kind is .Plain && t.text(n) == "import.meta" { w.put(node.start, node.end, "__meta(module.filename)") }
     let closing = ""
     if node.kind is .Wrap && node.mark_end > node.mark_start && t.mark(n) == "import" {
         if node.role is .Argument && t.kids(node.parent)[1] == n && bloodwork.tokens.among(vi_call(t, node.parent, w), NAMES_A_MODULE) {
@@ -301,12 +303,12 @@ fn getter(outer: str, value: str) -> str { "Object.defineProperty(exports, \"$ou
 fn exports_default(names: Vec<bloodwork.tree.Binding>) -> bool { names.any({ b => b.outer == "default" }) }
 
 /// Loads a module. A file that waits also waits for the mocks a module still needs.
-fn load(from: str, waits: bool) -> str { if waits { "(yield __need(module, $from))" } else { "require($from)" } }
+fn load(from: str, waits: bool, require: str) -> str { if waits { "(yield __need(module, $from))" } else { "$require($from)" } }
 
-fn required(from: str, names: Vec<bloodwork.tree.Binding>, interop: bool, waits: bool) -> str {
+fn required(from: str, names: Vec<bloodwork.tree.Binding>, interop: bool, waits: bool, require: str) -> str {
     let with_default = interop && exports_default(names)
     let only_default = !names.any({ b => b.outer != "default" })
-    let loaded = load(from, waits)
+    let loaded = load(from, waits, require)
     if !with_default { loaded } else if only_default { "__default($loaded)" } else { "__star($loaded)" }
 }
 
@@ -357,7 +359,7 @@ fn write_imports(t: bloodwork.tree.Tree, interop: bool, exported: Set<str>, mut 
             m.names.any({ b => w.used.contains(b.inner) || exported.contains(b.inner) })
         let name = alias(from, i)
         let from_vitest = unquoted(from) == VITEST
-        let loaded = load(from, w.waits && !from_vitest)
+        let loaded = load(from, w.waits && !from_vitest, w.require)
         let text = if !kept || (unquoted(from) == TEST_GLOBALS) {
             ""
         } else if m.bare {
@@ -368,7 +370,7 @@ fn write_imports(t: bloodwork.tree.Tree, interop: bool, exported: Set<str>, mut 
             let whole = if interop { "__star($loaded)" } else { loaded.clone() }
             if m.names.is_empty() { "const ${m.star} = $whole;" } else { "const $name = $whole, ${m.star} = $name;" }
         } else {
-            "const $name = ${required(from, m.names, interop, w.waits && !from_vitest)};"
+            "const $name = ${required(from, m.names, interop, w.waits && !from_vitest, w.require)};"
         }
         if from_vitest {
             w.first.push(text)
@@ -419,14 +421,14 @@ fn write_exports(t: bloodwork.tree.Tree, interop: bool, own: Set<str>, mut w: Wo
             }
             .Assigned => w.put(e.start, e.kid_start, "module.exports = ")
             .Everything => {
-                let text = if e.star.is_empty() { "__everything(require(${e.from}), exports);" } else if interop { "exports.${e.star} = __star(require(${e.from}));" } else { "exports.${e.star} = require(${e.from});" }
+                let text = if e.star.is_empty() { "__everything(${w.require}(${e.from}), exports);" } else if interop { "exports.${e.star} = __star(${w.require}(${e.from}));" } else { "exports.${e.star} = ${w.require}(${e.from});" }
                 w.put(e.start, e.end, text)
             }
             .Listed => {
                 let text = ""
                 if !e.from.is_empty() && !e.names.is_empty() {
                     let name = alias(e.from, t.imports.len() + i)
-                    text.push("const $name = ${required(e.from, e.names, interop, w.waits)};")
+                    text.push("const $name = ${required(e.from, e.names, interop, w.waits, w.require)};")
                     for b in e.names { text.push(getter(b.inner, "$name.${b.outer}")) }
                 } else {
                     for b in e.names {
@@ -500,6 +502,7 @@ pub fn from_typescript(source: str, interop: bool) -> str fails { bloodwork.toke
         vi: Set.new()
         global_vi: Set.new()
         waits: waits_here(t, t.root)
+        require: if own.contains("require") { "module.require" } else { "require" }
         inside: 0
         lifted: Set.new()
         refused: .None
@@ -535,7 +538,7 @@ pub fn from_typescript(source: str, interop: bool) -> str fails { bloodwork.toke
     walk_enums(t, mut w)
     let uses_vitest = !w.global_vi.is_empty() || t.imports.any({ m => unquoted(m.from) == VITEST && m.names.any({ b => w.used.contains(b.inner) }) })
     w.waits = w.waits || uses_vitest
-    for name in w.global_vi.items_view() { w.first.push("const $name = require(\"vitest\").$name;") }
+    for name in w.global_vi.items_view() { w.first.push("const $name = ${w.require}(\"vitest\").$name;") }
     write_imports(t, interop, listed, mut w)
     write_exports(t, interop, own, mut w)
     write_enums(t, mut w)

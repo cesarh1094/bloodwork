@@ -2,7 +2,6 @@ namespace bloodwork.workshop
 
 const MOST_WORKERS: u64 = 8
 const OLDEST_NODE: u64 = 18
-const ASK_NODE: str = "const os = require('os'); console.log(process.versions.node.split('.')[0] + ' ' + os.cpus().length)"
 
 /// Everything a run needs on disk before Node starts.
 pub struct Workshop {
@@ -11,33 +10,65 @@ pub struct Workshop {
     pub project: bloodwork.settings.Project
     pub links: bloodwork.imports.Links
     pub workers: u64
+    pub options: str
+    /// A line for people about the parts of their config that have no meaning here.
+    pub unused: str
 }
 
-/// How many processors there are, if Node is here to say so.
-fn processors() -> u64 needs { std.sys.Process } fails { bloodwork.Problem } {
+/// What helper/config.cjs found out.
+@derive(std.Json)
+struct Found {
+    node: u64
+    processors: u64
+    /// The Vitest or Jest config, and why it could not be read.
+    from: str
+    error: str
+    /// The parts of it that have no meaning here.
+    unused: Vec<str>
+    tests: Vec<str>
+    setup: Vec<str>
+    aliases: Vec<bloodwork.settings.Alias>
+    options: str
+}
+
+/// Asks Node about this machine and about the project's own test config.
+fn ask() -> Found needs { std.sys.Process } fails { std.sys.IoError, bloodwork.Problem } {
     let cmd = std.sys.command("/usr/bin/env")
-    for word in ["node", "-e", ASK_NODE] { std.sys.arg(mut cmd, word) }
-    let words = try { [w.clone() for w in std.sys.Process.run_status(cmd)?.stdout.trim().split(" ")] } catch { std.sys.IoError { .. } => [] }
-    let version = std.num.parse_u64(words.get(0) ?? "") ?? 0
-    if version < OLDEST_NODE { fail bloodwork.Problem { message: "bloodwork needs Node $OLDEST_NODE or newer" } }
-    std.num.parse_u64(words.get(1) ?? "") ?? 1
+    for word in ["node", "${bloodwork.settings.CACHE}/helper/config.cjs", std.sys.Process.self_path()?] { std.sys.arg(mut cmd, word) }
+    let ran = std.sys.Process.run_status(cmd)?
+    let start = ran.stdout.rfind("\n@") ?? ran.stdout.len()
+    let found: Option<Found> = if start == ran.stdout.len() { .None } else { try { .Some(std.json.decode<Found>(ran.stdout[start + 2..ran.stdout.len()].trim())?) } catch { std.json.Bad { .. } => .None } }
+    let .Some(f) = found else { fail bloodwork.Problem { message: "bloodwork needs Node $OLDEST_NODE or newer. ${ran.stderr.trim()}".trim().clone() } }
+    if f.node < OLDEST_NODE { fail bloodwork.Problem { message: "bloodwork needs Node $OLDEST_NODE or newer" } }
+    if !f.error.is_empty() { fail bloodwork.Problem { message: "${f.from} cannot be read: ${f.error}" } }
+    f
 }
 
-pub fn open(settings: bloodwork.settings.Settings) -> Workshop needs { std.sys.Fs, std.sys.Process } fails { bloodwork.Problem } {
+/// Puts together what `bloodwork.json`, the project's own test config and `tsconfig.json` say, in that order.
+pub fn open(given: bloodwork.settings.Settings) -> Workshop needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, bloodwork.Problem } {
+    for file in bloodwork.helper.files() { bloodwork.translate.save("${bloodwork.settings.CACHE}/helper/${file.name}", file.text)? }
+    let found = ask()?
+    let settings = given.clone()
+    if settings.tests.is_empty() { settings.tests = found.tests.clone() }
+    if settings.setup.is_empty() { settings.setup = found.setup.clone() }
     let project = bloodwork.settings.project()?
-    let spare = processors()?
+    let aliases = found.aliases.clone()
+    for a in project.aliases { aliases.push(a.clone()) }
+    project.aliases = aliases
+    let spare = found.processors
     Workshop {
         root: bloodwork.settings.CACHE
         links: bloodwork.imports.Links.new(project.aliases)
         project
         workers: if settings.workers > 0 { settings.workers } else { std.num.clamp(if spare > 3 { spare - 2 } else { spare }, 1, MOST_WORKERS) }
-        settings: settings.clone()
+        settings
+        options: found.options.clone()
+        unused: if found.unused.is_empty() { "" } else { "${found.from}: not used here: ${std.text.join(found.unused, ", ")}" }
     }
 }
 
 /// Writes the helper and the JavaScript for these tests and all they import. Gives back what they reach.
 pub fn Workshop.stock(mut w: Workshop, tests: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
-    for file in bloodwork.helper.files() { bloodwork.translate.save("${w.root}/helper/${file.name}", file.text)? }
     let starts = tests.clone()
     for path in w.settings.setup { if bloodwork.imports.is_source(path) { starts.push(std.path.normalize(path)) } }
     for path in w.settings.replace.values() { if bloodwork.imports.is_source(path) { starts.push(std.path.normalize(path)) } }
@@ -47,7 +78,7 @@ pub fn Workshop.stock(mut w: Workshop, tests: Vec<str>) -> Vec<str> needs { std.
 }
 
 /// Leaves a note with the settings for the Node processes, and says where it is.
-pub fn Workshop.note(w: Workshop, planted: str, changed: Vec<str>, details: bool, name: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+pub fn Workshop.note(w: Workshop, planted: str, changed: Vec<str>, details: bool, name: str, spots: Vec<bloodwork.pick.Spot>) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let text = std.json.encode(bloodwork.host.Setup {
         js: "${w.root}/js"
         planted: planted.clone()
@@ -55,6 +86,8 @@ pub fn Workshop.note(w: Workshop, planted: str, changed: Vec<str>, details: bool
         blood: std.sys.Process.self_path()?
         details
         name: name.clone()
+        spots: spots.clone()
+        options: w.options.clone()
         settings: w.settings.clone()
         aliases: w.project.aliases.clone()
     })

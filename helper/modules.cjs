@@ -41,6 +41,8 @@ module.exports = function createModules({
   aliases,
   keepLoaded,
   replace,
+  options,
+  world,
   builtIn
 }) {
   const kept = new Set(keepLoaded.map((path) => join(root, path)));
@@ -64,6 +66,8 @@ module.exports = function createModules({
   let entry;
   let vendorMocked = false;
   let sharedMocks = true;
+  /** A package is loading, and with it the packages it needs. */
+  let keeping = false;
 
   /** Where Node finds this path. `./a.js` may also mean `./a.ts`, and undefined means nowhere. */
   const locate = (path, parent, rest) => {
@@ -225,7 +229,15 @@ module.exports = function createModules({
         return requireMock(path, request, parent);
       }
     }
-    return loadReal(request, parent, isMain);
+    if (keeping || Module._cache[path] || isApp(path) || Module.isBuiltin(path)) {
+      return loadReal(request, parent, isMain);
+    }
+    keeping = true;
+    try {
+      return world.keep(() => loadReal(request, parent, isMain));
+    } finally {
+      keeping = false;
+    }
   };
 
   const jestFor = (module) => {
@@ -373,7 +385,18 @@ module.exports = function createModules({
   };
 
   const api = {
-    testTimeout: 5000,
+    testTimeout: options.testTimeout ?? 5000,
+    /** What a Jest config may ask for before each test. */
+    freshen: () => {
+      if (options.restoreMocks) {
+        mocker.restoreAllMocks();
+      }
+      if (options.mockReset) {
+        mocker.resetAllMocks();
+      } else if (options.clearMocks) {
+        mocker.clearAllMocks();
+      }
+    },
     rewired: () => Module.prototype.require !== plainRequire,
     /** A file of the project, or a package. */
     load: (path) => {
@@ -406,7 +429,7 @@ module.exports = function createModules({
       waiting.clear();
       forget(vendor || vendorMocked);
       vendorMocked = false;
-      api.testTimeout = 5000;
+      api.testTimeout = options.testTimeout ?? 5000;
     },
     globalJest: jestFor(inRoot)
   };

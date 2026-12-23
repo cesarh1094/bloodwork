@@ -1,0 +1,37 @@
+namespace bloodwork.pick
+
+/// A line of a test file somebody asked for: `src/cart.test.ts:12`.
+@derive(std.Json)
+pub struct Spot {
+    pub file: str
+    /// For each line asked for, the statements around it from small to large: first line, last line, first line, last line.
+    pub around: Vec<Vec<u64>>
+}
+
+/// The path and the line in `src/cart.test.ts:12`.
+pub fn split(word: str) -> Option<(str, u64)> {
+    let colon = word.rfind(":") ?? return .None
+    let line = std.num.parse_u64(word[colon + 1..word.len()]) ?? return .None
+    if colon == 0 || line == 0 { return .None }
+    .Some((word[0..colon].clone(), line))
+}
+
+/// The calls that stand on their own and hold this line, from small to large.
+pub fn around(source: str, line: u64) -> Vec<u64> fails { bloodwork.tokens.Refused } {
+    let t = bloodwork.parse.read(source)?
+    let starts = bloodwork.plant.line_starts(source)
+    let found: Vec<(u64, u64)> = []
+    for node in t.nodes {
+        if !(node.kind is .Phrase) { continue }
+        let from = bloodwork.plant.place(source, starts, node.start).line + 1
+        let to = bloodwork.plant.place(source, starts, node.end).line + 1
+        if from <= line && line <= to { found.push((from, to)) }
+    }
+    found.sort_by_key({ f => f.1 - f.0 })
+    let out: Vec<u64> = []
+    for (from, to) in found {
+        out.push(from)
+        out.push(to)
+    }
+    out
+}

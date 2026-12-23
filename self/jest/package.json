@@ -1,0 +1,6 @@
+{
+  "name": "bloodwork-self-jest",
+  "private": true,
+  "description": "A project with a Jest config and no bloodwork.json.",
+  "devDependencies": { "jest": "^29.7.0" }
+}

@@ -5,7 +5,7 @@ pub struct Problem { pub message: str }
 
 /// What to run. Everything has a default.
 pub struct Options {
-    /// Test files or folders for `run`, source files or folders for `mutate`. None means all of them.
+    /// Test files, folders or `file:line` for `run`, source files or folders for `mutate`. None means all of them.
     pub only: Vec<str> = []
     /// For `run`: only tests with this text in their full name.
     pub name: str = ""
@@ -80,7 +80,7 @@ pub struct MutationReport {
 }
 
 /// Runs the tests.
-pub fn run(o: Options) -> TestReport needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, Problem } {
+pub fn run(o: Options) -> TestReport needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, Problem } {
     bloodwork.suite.all(o)?
 }
 
