@@ -21,21 +21,31 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { machine: darwin-arm64, os: macos-15, target: "" }
-          - { machine: linux-x64, os: ubuntu-24.04, target: x86_64-unknown-linux-musl }
-          - { machine: linux-arm64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+          - machine: darwin-arm64
+            os: macos-15
+            target: ""
+            blood: macos-arm64
+            sum: 7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128
+          - machine: linux-x64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            blood: linux-x86_64
+            sum: 1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
+          - machine: linux-arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            blood: linux-arm64
+            sum: 248d179c4d42c238a05ab8508b5de2c9ee32782290532274e8056393e46d1e90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: anomalyco/blood/.github/actions/setup-blood@2d107f137191b2c89b36998034017627a48fbf34 # v0.0.19
-        if: matrix.machine != 'linux-arm64'
-      - name: Blood for Linux arm64, which setup-blood does not know yet
-        if: matrix.machine == 'linux-arm64'
+      # No caches in this file. What another workflow left in one must never reach a release.
+      - name: Blood
         env:
-          FILE: blood-0.0.19-linux-arm64.tar.gz
-          SUM: 248d179c4d42c238a05ab8508b5de2c9ee32782290532274e8056393e46d1e90
+          FILE: blood-0.0.19-${{ matrix.blood }}.tar.gz
+          SUM: ${{ matrix.sum }}
         run: |
           curl -fsSL -o "$RUNNER_TEMP/$FILE" "https://github.com/anomalyco/blood/releases/download/v0.0.19/$FILE"
-          echo "$SUM  $RUNNER_TEMP/$FILE" | sha256sum -c
+          echo "$SUM  $RUNNER_TEMP/$FILE" | shasum -a 256 -c
           mkdir "$HOME/blood"
           tar xzf "$RUNNER_TEMP/$FILE" -C "$HOME/blood"
           dirname "$(find "$HOME/blood" -name blood -type f | head -1)" >> "$GITHUB_PATH"
@@ -114,3 +124,30 @@ jobs:
       - run: gh release create "$GITHUB_REF_NAME" bloodwork.tgz --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
+
+  # Uploads to npm, where the version stays hidden until a person approves it with 2FA.
+  # Only this job can prove to npm who it is, so it runs nothing but npm itself.
+  npm:
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+      - name: Upload for approval
+        env:
+          NPM: npm-11.21.3.tgz
+          SUM: ee5fc68e724c4bdba38db9d96d9c661d4e736e4be7001ae44d2fbbaa52159514
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/$NPM" "https://registry.npmjs.org/npm/-/$NPM"
+          echo "$SUM  $RUNNER_TEMP/$NPM" | shasum -a 256 -c
+          tar xzf "$RUNNER_TEMP/$NPM" -C "$RUNNER_TEMP"
+          node "$RUNNER_TEMP/package/bin/npm-cli.js" stage publish ./bloodwork.tgz

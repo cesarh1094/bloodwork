@@ -11,13 +11,11 @@ One small program, written in [Blood](https://github.com/anomalyco/blood). It do
 In any TypeScript project, with Node 18 or newer:
 
 ```sh
-npm install --save-dev https://github.com/cesarh1094/bloodwork/releases/latest/download/bloodwork.tgz
-
 npx bloodwork           # run every *.test.ts and *.spec.ts
 npx bloodwork mutate    # plant bugs, and list the ones no test notices
 ```
 
-That is all. A run looks like this:
+That is all. To keep one version for everybody, add it to the project: `npm install --save-dev bloodwork`. A run looks like this:
 
 ```
 Missed: the tests still pass with this bug
@@ -103,7 +101,7 @@ From any language, run `bloodwork --json` or `bloodwork mutate --json` and read 
 From Blood, add the package and call it. [`src/api.blood`](src/api.blood) is the whole API:
 
 ```sh
-blood pkg add github:cesarh1094/bloodwork@v0.3.0 --caps Fs,Process,Clock,Stdio,Scheduler
+blood pkg add github:cesarh1094/bloodwork@v0.3.1 --caps Fs,Process,Clock,Stdio,Scheduler
 ```
 
 `--caps` lets it read files and start Node. Blood packages may do neither unless you say so.
@@ -166,6 +164,8 @@ node same-javascript.cjs ../example/src/cart.ts  # JavaScript, against TypeScrip
 ```
 
 GitHub runs all of this on every push, on macOS and Linux.
+
+To release, change the version in `package.blood`, `src/main.blood`, `npm/package.json` and above, and push a tag like `v0.3.1`. GitHub builds and tries the package, and uploads it to npm. Nobody can install it until a maintainer approves it there. Approve only a release you started.
 
 ## Credit
 
