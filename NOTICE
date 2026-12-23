@@ -3,7 +3,7 @@ so that people who know them feel at home.
 
 Stryker (stryker-js) and weapon-regex, Apache License 2.0
   the names of the rules, and which changes each rule makes
-Jest, MIT License
+Jest and Vitest, MIT License
   the names and the meaning of the test functions, mocks and matchers
 fast-check, MIT License
   the names and the meaning of the property functions

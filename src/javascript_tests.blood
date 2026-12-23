@@ -61,6 +61,43 @@ test "a long bracket after a question mark is no arrow" {
     assert js("const x = y ? ($long) : (z, $long);")?.contains(long)
 }
 
+test "a lone arrow parameter hides an import with its name" {
+    assert js("import { b } from 'c';\nconst d = b => b + 1;\nb;")?.contains("b => b + 1")
+}
+
+test "a cast in front of a value goes" {
+    let out = js("const a = <B>((c, d) => c);\nconst e = <F>(g: F) => g;\nconst h = i(j<{ k: 1 }>);")?
+    assert out.contains("= ((c, d) => c)") && out.contains("(g) => g") && out.contains("i(j)")
+}
+
+test "types with conditions go" {
+    let out = js("type A<B> = B extends C<B> ? D<C<B> extends B ? 1 : 2> : `$${B}$${E<`$${B}`>}`;\nconst a = 1;")?
+    assert !out.contains("extends") && out.contains("const a = 1")
+}
+
+test "only what waits outside functions makes a file wait" {
+    assert !js("async function a() { await b; }\nclass C { async d() { await b; } }")?.contains("yield")
+    let out = js("const a = await import('b')\nexport const c = await a\n")?
+    assert out.contains("function* ()") && out.contains("__load(module, name)));") && out.contains("(yield a);")
+}
+
+test "vi.mock and vi.hoisted run before the imports" {
+    let out = js("import { vi } from 'vitest'\nimport { a } from './b'\nconst { c } = vi.hoisted(() => ({ c: 1 }))\nvi.mock('./b', () => ({ a: c }))\na")?
+    let load = out.find("__need(module, './b')") ?? 0
+    assert out.contains("let c;") && (out.find("yield* __vi0()") ?? 1000) < load && (out.find("yield* __vi1()") ?? 1000) < load
+}
+
+test "vi.mock inside a function is refused" {
+    let refused = try {
+        let _js = js("import { vi } from 'vitest';\nit('a', () => { vi.mock('./b'); });")?
+        false
+    } catch {
+        bloodwork.tokens.Refused { .. } => true,
+        _ => ?
+    }
+    assert refused
+}
+
 test "a decorator is refused with its place" {
     let at = try {
         let _js = js("const a = 1;\n@b()\nclass C {}")?

@@ -59,6 +59,8 @@ pub struct Reply {
     pub reached: Vec<u64>
     pub us: u64
     pub expired: bool
+    /// Tests that left while they ran.
+    pub skipped: u64
     pub rss: u64
     pub names: Vec<str>
     pub times: Vec<Time>

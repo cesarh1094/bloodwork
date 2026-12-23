@@ -154,17 +154,18 @@ pub struct Report {
     pub covers: Vec<bloodwork.host.Cover>
     pub load_us: u64
     pub run_us: u64
+    pub skipped: u64
     /// Why the first try failed, when a later one decided.
     pub retried: str
 }
 
 /// Loads a file and runs all its tests. A failure is repeated in a new process, and only that result counts.
 pub fn first(mut h: bloodwork.host.Host, file: u64, path: str, cover: bool, tries: u64) -> Report needs { std.sys.Process, std.sys.Clock } {
-    let report = Report { failures: [], names: [], times: [], covers: [], load_us: 0, run_us: 0, retried: "" }
+    let report = Report { failures: [], names: [], times: [], covers: [], load_us: 0, run_us: 0, skipped: 0, retried: "" }
     for attempt in 0..tries {
         let before = if attempt > 0 { std.text.join(report.failures, "\n  ") } else { "" }
         if attempt > 0 { restart(mut h) }
-        report = Report { failures: [LOADING, "The test process stopped."], names: [], times: [], covers: [], load_us: 0, run_us: 0, retried: before }
+        report = Report { failures: [LOADING, "The test process stopped."], names: [], times: [], covers: [], load_us: 0, run_us: 0, skipped: 0, retried: before }
         let loaded = bloodwork.host.ask(mut h, bloodwork.host.Command { op: "load", file: path.clone(), report: true }, 120_000_000_000)
         let .Some(l) = loaded else { continue }
         if l.failed {
@@ -177,6 +178,7 @@ pub fn first(mut h: bloodwork.host.Host, file: u64, path: str, cover: bool, trie
         report.times = r.times.clone()
         report.load_us = l.us
         report.run_us = r.us
+        report.skipped = r.skipped
         report.failures = r.failures.clone()
         if r.failed {
             if report.failures.is_empty() { report.failures = [r.name.clone(), r.message.clone()] }

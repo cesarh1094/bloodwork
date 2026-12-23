@@ -19,7 +19,11 @@ function face(code) {
   const ast = babel.parseSync(code, {
     babelrc: false,
     configFile: false,
-    sourceType: 'script'
+    sourceType: 'unambiguous',
+    parserOpts: {
+      allowAwaitOutsideFunction: true,
+      allowReturnOutsideFunction: true
+    }
   });
   babel.traverse(ast, {
     CallExpression({ node, parentPath }) {
@@ -27,11 +31,14 @@ function face(code) {
       if (callee.name === 'require' && args[0].name !== 'name') {
         requires.push(textOf(args[0]));
       }
+      if (callee.name === '__need') {
+        requires.push(textOf(args[1]));
+      }
       if (
         callee.object?.name === 'Promise' &&
         callee.property.name === 'resolve' &&
         args.length &&
-        /\.then\(\(name\) => __star/.test(
+        /\.then\(\(name\) => __(star|load)/.test(
           code.slice(node.end, parentPath.parent.end)
         )
       ) {

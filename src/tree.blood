@@ -60,7 +60,7 @@ pub enum Role {
 }
 
 /// `mark` is the operator, or `?.`, or the colon of a case. `flag` depends on the kind:
-/// a computed member, a field with a value, a constructor, a pattern that declares names, an erased declaration.
+/// a computed member, a field with a value, a constructor, a pattern that declares names, an erased declaration, a loop that waits.
 @derive(Copy)
 pub struct Node {
     pub kind: Kind

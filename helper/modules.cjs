@@ -1,6 +1,7 @@
 const Module = require('node:module');
 const fs = require('node:fs');
 const { basename, dirname, isAbsolute, join, parse } = require('node:path');
+const { Pending, settled } = require('./interop.cjs');
 const mocker = require('./mocks.cjs');
 const strict = require('./strict.cjs');
 const timers = require('./timers.cjs');
@@ -11,6 +12,28 @@ const plainRequire = Module.prototype.require;
 const TEST_NAMES = 'describe xdescribe fdescribe it fit xit test xtest beforeAll beforeEach afterEach afterAll expect jest';
 const isFile = (path) =>
   fs.statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
+
+/** What a `vi.mock` factory gave, as a module that knows its own exports. */
+function asModule(value, request) {
+  if (value === null || typeof value !== 'object') {
+    throw new Error(
+      `vi.mock("${request}") is not returning an object. Did you mean to return an object with a "default" key?`
+    );
+  }
+  return new Proxy(value, {
+    get(target, key) {
+      if (key === '__esModule') {
+        return true;
+      }
+      if (typeof key === 'string' && key !== 'then' && !(key in target)) {
+        throw new Error(
+          `[vitest] No "${key}" export is defined on the "${request}" mock. Did you forget to return it from "vi.mock"?`
+        );
+      }
+      return Reflect.get(target, key);
+    }
+  });
+}
 
 module.exports = function createModules({
   root,
@@ -27,11 +50,18 @@ module.exports = function createModules({
     paths: Module._nodeModulePaths(root)
   };
   const isApp = (path) =>
-    path.startsWith(`${root}/`) &&
+    path !== '' &&
+    !path.startsWith(__dirname) &&
     !path.includes('/node_modules/') &&
     !kept.has(path);
   let factories = new Map();
   let mocks = new Map();
+  /** Files that waited at their top level and are ready now. */
+  let finished = new Map();
+  /** Factories of `vi.mock` that are still busy. */
+  const waiting = new Map();
+  let vitest;
+  let entry;
   let vendorMocked = false;
   let sharedMocks = true;
 
@@ -87,8 +117,13 @@ module.exports = function createModules({
     }
   };
   const own = new Set(Object.keys(Module._cache));
+  const vitests = new WeakMap();
+  const bare = (request) => request.replace(/^node:/, '');
+  /** `fs` and `node:fs` are one module. */
+  const namesOf = (path) =>
+    Module.isBuiltin(path) ? [bare(path), `node:${bare(path)}`] : [path];
 
-  const automock = (path, request, parent) => {
+  const automock = (request, parent, copy) => {
     const before = { ...Module._cache };
     const actual = loadReal(request, parent, false);
     for (const key of Object.keys(Module._cache)) {
@@ -96,7 +131,7 @@ module.exports = function createModules({
         delete Module._cache[key];
       }
     }
-    return mocker.automock(actual);
+    return copy(actual);
   };
   /** A stand-in the project wrote itself, in a `__mocks__` folder. */
   const manualMock = (path, request) => {
@@ -116,10 +151,50 @@ module.exports = function createModules({
           ? factory()
           : byHand
           ? loadReal(byHand, parent, false)
-          : automock(path, request, parent)
+          : automock(request, parent, mocker.automock)
       );
     }
     return mocks.get(path);
+  };
+
+  /** Mocks of Vitest: modules with `default`, and factories that may take their time. */
+  const requireVitestMock = (path, request, parent) => {
+    const { factory, spy, raw = request } = factories.get(path) ?? {};
+    if (mocks.has(path)) {
+      return mocks.get(path);
+    }
+    const keep = (value) => {
+      mocks.set(path, value);
+      return value;
+    };
+    if (!factory) {
+      const byHand = spy ? undefined : manualMock(path, bare(request));
+      const copy = (actual) =>
+        Object.assign(vitest.copy({ ...__star(actual) }, spy), {
+          __esModule: true
+        });
+      return keep(
+        byHand ? __star(loadReal(byHand, parent, false)) : automock(request, parent, copy)
+      );
+    }
+    if (waiting.has(path)) {
+      throw new Pending(waiting.get(path));
+    }
+    const value = factory();
+    if (typeof value?.then !== 'function') {
+      return keep(asModule(value, raw));
+    }
+    const promise = value.then(
+      (ready) => keep(asModule(ready, raw)),
+      (error) => {
+        mocks.delete(path);
+        throw error;
+      }
+    );
+    const done = promise.finally(() => waiting.delete(path));
+    done.catch(() => undefined);
+    waiting.set(path, done);
+    throw new Pending(done);
   };
 
   Module._load = function load(request, parent, isMain) {
@@ -133,13 +208,20 @@ module.exports = function createModules({
       if (own && own !== request) {
         return api.load(own);
       }
+      if (!own && request === 'vitest') {
+        return vitestFor(parent).exports;
+      }
       if (!own && builtIn[request]) {
         return builtIn[request];
       }
     }
     const path = resolve(request, parent);
     if (factories.size) {
-      if (factories.has(path)) {
+      const { ofVitest } = factories.get(path) ?? {};
+      if (ofVitest && isApp(parent?.filename ?? '')) {
+        return requireVitestMock(path, request, parent);
+      }
+      if (factories.has(path) && !ofVitest) {
         return requireMock(path, request, parent);
       }
     }
@@ -202,7 +284,7 @@ module.exports = function createModules({
       resetAllMocks: chain(() => mocker.resetAllMocks()),
       restoreAllMocks: chain(() => mocker.restoreAllMocks()),
       createMockFromModule: (request) =>
-        automock(resolve(request, module), request, module),
+        automock(request, module, mocker.automock),
       setMock: (request, value) => setMock(request, () => value),
       setTimeout: chain((ms) => {
         api.testTimeout = ms;
@@ -211,13 +293,68 @@ module.exports = function createModules({
     return jest;
   };
 
+  /** The calls of `vi` that load files, seen from one file. */
+  const vitestFor = (module) => {
+    const found = vitests.get(module);
+    if (found?.vitest === vitest) {
+      return found;
+    }
+    const actual = (request) =>
+      settled(() => __star(loadReal(request, module, false)));
+    const set = (request, given) => {
+      const path = resolve(request, module);
+      const options =
+        typeof given === 'function'
+          ? { factory: () => given(async () => actual(request)) }
+          : { spy: given?.spy };
+      for (const name of namesOf(path)) {
+        factories.set(name, { ...options, raw: request, ofVitest: true });
+        mocks.delete(name);
+      }
+    };
+    const unset = (request) =>
+      namesOf(resolve(request, module)).forEach((name) => {
+        factories.delete(name);
+        mocks.delete(name);
+      });
+    const calls = {
+      chained: {
+        mock: set,
+        unmock: unset,
+        doUnmock: unset,
+        resetModules: () => {
+          finished = new Map();
+          forget(false);
+        }
+      },
+      plain: {
+        doMock: (request, given) => {
+          set(request, given);
+          return Symbol.dispose
+            ? { [Symbol.dispose]: () => unset(request) }
+            : {};
+        },
+        importActual: async (request) => actual(request),
+        importMock: async (request) =>
+          settled(() => requireVitestMock(resolve(request, module), request, module))
+      }
+    };
+    const own = { vitest, exports: vitest.exportsFor(calls) };
+    vitests.set(module, own);
+    return own;
+  };
+
   Module._extensions['.ts'] = (module, path) => {
+    if (finished.has(path)) {
+      module.exports = finished.get(path);
+      return;
+    }
     const require = (request) => module.require(request);
     require.resolve = (request) => resolve(request, module);
     require.cache = Module._cache;
     require.main = process.mainModule;
     require.extensions = Module._extensions;
-    compile(path).call(
+    const later = compile(path).call(
       module.exports,
       module.exports,
       require,
@@ -226,6 +363,13 @@ module.exports = function createModules({
       dirname(path),
       jestFor(module)
     );
+    if (later && path === entry?.path) {
+      entry.later = later;
+    } else if (later) {
+      const done = later.then(() => void finished.set(path, module.exports));
+      done.catch(() => undefined);
+      throw new Pending(done);
+    }
   };
 
   const api = {
@@ -236,16 +380,30 @@ module.exports = function createModules({
       const file = isAbsolute(path) ? path : join(root, path);
       return Module._load(isFile(file) ? file : path, inRoot, false);
     },
-    loadSetup: (paths) => {
+    /** A file no other file asked for: it may wait at its top level. */
+    async enter(path) {
+      entry = { path: join(root, path) };
+      await settled(() => api.load(path));
+      await entry.later;
+    },
+    async loadSetup(paths) {
       sharedMocks = true;
-      paths.forEach(api.load);
+      for (const path of paths) {
+        await api.enter(path);
+      }
       sharedMocks = false;
+    },
+    useVitest(next) {
+      vitest = next;
+      return vitestFor(inRoot).exports;
     },
     reset: ({ vendor = false } = {}) => {
       timers.chained.useRealTimers();
       mocker.restoreAllMocks();
       factories = new Map();
       mocks = new Map();
+      finished = new Map();
+      waiting.clear();
       forget(vendor || vendorMocked);
       vendorMocked = false;
       api.testTimeout = 5000;

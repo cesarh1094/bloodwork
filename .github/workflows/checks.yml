@@ -53,6 +53,9 @@ jobs:
           bloodwork
           bloodwork --name "counts checks" | grep "^1 passed, 0 failed"
           bloodwork --name "no such test" && exit 1 || [ $? = 2 ]
+      - name: Tests written for Vitest
+        working-directory: self/vitest
+        run: bloodwork
       - name: Example, tests then planted bugs
         working-directory: example
         run: |
@@ -61,7 +64,7 @@ jobs:
           grep -q "12 of 14 bugs" "$RUNNER_TEMP/mutate.txt"
 
   compare:
-    name: same as Jest, Stryker and TypeScript
+    name: same as Jest, Vitest, Stryker and TypeScript
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -78,12 +81,17 @@ jobs:
       - name: expect gives the same verdicts as Jest
         working-directory: checks
         run: node same-expect.cjs 200000 1
+      - name: Every test ends the same way in Vitest
+        working-directory: checks
+        run: |
+          node same-vitest.cjs ../self/vitest
+          node same-vitest.cjs ../self/vitest --config failing/bloodwork.json
       - name: Same planted bugs as Stryker
         working-directory: checks
-        run: node same-bugs.cjs ../example/src/*.ts ../self/src/*.ts
+        run: node same-bugs.cjs ../example/src/*.ts ../self/src/*.ts ../self/vitest/src/{bank,clock,shop}.ts
       - name: Same JavaScript as TypeScript
         working-directory: checks
-        run: node same-javascript.cjs ../example/src/*.ts ../self/src/*.ts
+        run: node same-javascript.cjs ../example/src/*.ts ../self/src/*.ts ../self/vitest/src/{bank,checks,clock,focus,order,shop,spies,timers}*.ts
       - name: Random broken files never crash the parser
         env:
           BLOOD_TEST_TIMEOUT_MS: 120000

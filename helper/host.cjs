@@ -8,6 +8,7 @@ const createModules = require('./modules.cjs');
 const guardNetwork = require('./network.cjs');
 const createProperties = require('./properties.cjs');
 const suites = require('./suite.cjs');
+const { ENV, createVitest, isVitestProject } = require('./vitest.cjs');
 
 const { now, fullName } = suites;
 const HOOK = 'hook';
@@ -97,6 +98,10 @@ const modules = createModules({
     })
   }
 });
+const ofVitest = isVitestProject(root);
+if (ofVitest) {
+  Object.assign(process.env, { ...ENV, ...process.env });
+}
 const environment = { ...process.env };
 const freeAll = async () => {
   if (settings.onTimeout) {
@@ -123,8 +128,18 @@ const soon = (work) =>
     })
   ]);
 
+/** `@vitest-environment jsdom` at the top of a file asks for a browser. */
+function refuseBrowser(path) {
+  const text = fs.readFileSync(path, 'utf8').slice(0, 2000);
+  const wanted = /@(?:vitest|jest)-environment\s+([\w-]+)/.exec(text)?.[1] ?? 'node';
+  if (wanted !== 'node') {
+    throw new Error(`This file asks for ${wanted}. bloodwork runs tests in Node only`);
+  }
+}
+
 let file;
 let suite;
+let vitest;
 let openBlocks = new Set();
 
 async function closeBlocks() {
@@ -167,6 +182,7 @@ const EMPTY = {
   reached: [],
   us: 0,
   expired: false,
+  skipped: 0,
   rss: 0,
   names: [],
   times: [],
@@ -204,6 +220,7 @@ const commands = {
   async load(command) {
     const started = now();
     await closeBlocks();
+    vitest?.reset();
     modules.reset({ vendor: command.vendor });
     restoreEnvironment();
     file = command.file;
@@ -211,11 +228,20 @@ const commands = {
     planted.test = undefined;
     const { suite: collected, globals } = suites.createCollector();
     suite = collected;
-    Object.assign(globalThis, globals, { jest: modules.globalJest });
+    vitest = createVitest({ root, suite, fileName: () => file });
+    const { vi } = modules.useVitest(vitest);
+    Object.assign(
+      globalThis,
+      globals,
+      { jest: modules.globalJest },
+      ofVitest && { ...vitest.names, vi, vitest: vi }
+    );
     let failure;
     try {
-      modules.loadSetup(settings.setup);
-      modules.load(file);
+      refuseBrowser(file);
+      await modules.loadSetup(settings.setup);
+      await modules.enter(file);
+      await vitest.finish();
     } catch (error) {
       failure = { name: 'load', error };
     }
@@ -239,6 +265,7 @@ const commands = {
     const limit = { at: now() + command.limitMs, expired: false };
     const times = [];
     const failures = [];
+    let skipped = 0;
     let startedTest;
     const started = now();
     const failure = await runner.runBlock(suite.top, {
@@ -261,7 +288,11 @@ const commands = {
         planted.test = test.index;
         startedTest = now();
       },
-      end: (test, failed) => {
+      end: (test, failed, left) => {
+        if (left) {
+          skipped += 1;
+          return;
+        }
         times.push({ index: test.index, us: micros(startedTest) });
         if (failed) {
           failures.push(failed.name, readable(failed.error));
@@ -271,6 +302,7 @@ const commands = {
     return outcome(failure, {
       us: micros(started),
       expired: limit.expired,
+      skipped,
       times: command.report ? times : [],
       failures: command.report ? failures : []
     });

@@ -180,6 +180,7 @@ fn records(t: bloodwork.tree.Tree, n: u64, mut out: Vec<Change>) {
 fn is_value(t: bloodwork.tree.Tree, n: u64) -> bool {
     let parent = t.nodes[n].parent
     if t.nodes[n].role is .Key || t.nodes[parent].kind is .Phrase { return false }
+    if t.nodes[parent].kind is .Statement && t.text(parent).starts_with("export") { return false }
     !(t.nodes[parent].kind is .Call && (is_name(t, callee(t, parent), "require") || is_name(t, callee(t, parent), "Symbol")))
 }
 

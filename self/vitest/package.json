@@ -1,0 +1,7 @@
+{
+  "name": "bloodwork-self-vitest",
+  "private": true,
+  "description": "The same files run in Vitest and in bloodwork, with the same result per test.",
+  "type": "module",
+  "devDependencies": { "vitest": "^5.1.2" }
+}

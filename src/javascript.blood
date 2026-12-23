@@ -4,15 +4,32 @@ const NONE: u64 = bloodwork.tree.NONE
 /// Names imported from here are already global in a test.
 const TEST_GLOBALS: str = "@jest/globals"
 const HOISTED: [str; 3] = ["mock", "unmock", "deepUnmock"]
+const VITEST: str = "vitest"
+/// Vitest runs these before the imports.
+const VITEST_HOISTED: [str; 3] = ["mock", "unmock", "hoisted"]
+/// These take `import('./a')` where `'./a'` would do, so an editor can check it.
+const NAMES_A_MODULE: [str; 6] = ["mock", "unmock", "doMock", "doUnmock", "importActual", "importMock"]
 
 struct Work {
     /// What an imported or exported name becomes. Empty text leaves the name alone.
     names: Map<str, str>
     used: Set<str>
     edits: Vec<bloodwork.tree.Edit>
+    /// What closes a value. It goes before anything else at the same place.
+    closings: Vec<bloodwork.tree.Edit>
     scopes: Vec<Set<str>>
     /// Runs before the first line.
     first: str
+    /// What this file calls `vi`, and which of those names it never declares.
+    vi: Set<str>
+    global_vi: Set<str>
+    /// The file may wait at its top level, so it becomes a generator, where `yield` waits.
+    waits: bool
+    /// How many functions this place is inside.
+    inside: u64
+    /// The calls that `lift_vitest` moves, so any other one is out of place.
+    lifted: Set<u64>
+    refused: Option<bloodwork.tokens.Refused>
 }
 
 fn Work.put(mut w: Work, start: u64, end: u64, text: str) { w.edits.push(bloodwork.tree.Edit { start, end, text: text.clone() }) }
@@ -79,6 +96,27 @@ fn is_function(t: bloodwork.tree.Tree, n: u64) -> bool {
     t.nodes[n].kind is .Statement && (text.starts_with("function") || text.starts_with("async"))
 }
 
+/// Which call of `vi` this is: `mock` for `vi.mock(..)`.
+fn vi_call(t: bloodwork.tree.Tree, n: u64, w: Work) -> str {
+    if !(t.nodes[n].kind is .Call) || !(t.nodes[t.nodes[n].first].kind is .Member) { return "" }
+    let parts = t.kids(t.nodes[n].first)
+    let name = t.text(parts[0])
+    if !(t.nodes[parts[0]].kind is .Name) || !w.vi.contains(name) || w.scopes.any({ s => s.contains(name) }) { return "" }
+    t.text(parts[1])
+}
+
+fn is_wait(t: bloodwork.tree.Tree, n: u64) -> bool { t.nodes[n].kind is .Wrap && t.nodes[n].mark_end > t.nodes[n].mark_start && t.mark(n) == "await" }
+
+fn holds_code(t: bloodwork.tree.Tree, n: u64) -> bool { t.nodes[n].kind is .Function | .Arrow | .Method | .Class || is_function(t, n) }
+
+/// Whether this part waits outside every function.
+fn waits_here(t: bloodwork.tree.Tree, n: u64) -> bool {
+    if is_wait(t, n) { return true }
+    if holds_code(t, n) || (t.nodes[n].kind is .Opaque && t.nodes[n].flag) { return false }
+    for kid in t.kids(n) { if waits_here(t, kid) { return true } }
+    false
+}
+
 fn refer(t: bloodwork.tree.Tree, n: u64, mut w: Work) {
     let node = t.nodes[n]
     let parent = t.nodes[node.parent]
@@ -91,7 +129,10 @@ fn refer(t: bloodwork.tree.Tree, n: u64, mut w: Work) {
     }
     let name = t.text(n)
     if w.scopes.any({ s => s.contains(name) }) { return }
-    let .Some(found) = w.names.lookup(name) else { return }
+    let .Some(found) = w.names.lookup(name) else {
+        if w.vi.contains(name) { let _new = w.global_vi.insert(name.clone()) }
+        return
+    }
     let _new = w.used.insert(name.clone())
     if found.is_empty() { return }
     if is_shorthand {
@@ -108,11 +149,28 @@ fn walk(t: bloodwork.tree.Tree, n: u64, mut w: Work) {
     if node.kind is .Opaque && node.flag { return }
     if node.kind is .Name { refer(t, n, mut w) }
     if node.kind is .Plain && t.text(n) == "import.meta" { w.put(node.start, node.end, "__meta(__filename)") }
+    let closing = ""
     if node.kind is .Wrap && node.mark_end > node.mark_start && t.mark(n) == "import" {
-        w.put(node.mark_start, node.mark_end, "Promise.resolve")
-        w.insert(node.end, ".then((name) => __star(require(name)))")
+        if node.role is .Argument && t.kids(node.parent)[1] == n && bloodwork.tokens.among(vi_call(t, node.parent, w), NAMES_A_MODULE) {
+            w.put(node.mark_start, node.mark_end, "")
+        } else {
+            w.put(node.mark_start, node.mark_end, "Promise.resolve")
+            closing = ".then((name) => __load(module, name))"
+        }
+    }
+    if w.inside == 0 && is_wait(t, n) {
+        w.put(node.mark_start, node.mark_end, "(yield")
+        closing = ")"
+    }
+    let call = vi_call(t, n, w)
+    if !w.lifted.contains(n) && bloodwork.tokens.among(call, VITEST_HOISTED) && w.refused is .None {
+        w.refused = .Some(bloodwork.tokens.Refused { at: node.start, want: "vi.$call() at the top level of the file. vi.doMock() works here" })
+    }
+    if node.kind is .Statement && w.inside == 0 && node.flag && w.refused is .None {
+        w.refused = .Some(bloodwork.tokens.Refused { at: node.start, want: "no `for await` outside a function, which is not supported yet" })
     }
     if node.kind is .Method && node.flag { fill_fields(t, n, mut w) }
+    if holds_code(t, n) { w.inside += 1 }
     let scoped = n != t.root && has_scope(t, n)
     if scoped {
         let names = declared(t, n)
@@ -121,6 +179,8 @@ fn walk(t: bloodwork.tree.Tree, n: u64, mut w: Work) {
     }
     for kid in t.kids(n) { walk(t, kid, mut w) }
     if scoped { w.scopes.truncate(w.scopes.len() - 1) }
+    if holds_code(t, n) { w.inside -= 1 }
+    if !closing.is_empty() { w.closings.push(bloodwork.tree.Edit { start: node.end, end: node.end, text: closing }) }
 }
 
 /// `constructor(private a) {}` also sets `this.a`.
@@ -181,6 +241,44 @@ fn lift_mocks(t: bloodwork.tree.Tree, mut w: Work) {
     }
 }
 
+/// The call inside `const a = await vi.hoisted(..)` or `vi.mock(..)`, when it is one Vitest runs first.
+fn hoisted_call(t: bloodwork.tree.Tree, n: u64, w: Work) -> u64 {
+    let node = t.nodes[n]
+    let at = if node.kind is .Phrase {
+        node.first
+    } else if is_variables(t, n) && node.first == node.last {
+        t.nodes[t.nodes[node.first].first].last
+    } else {
+        return NONE
+    }
+    if at == NONE { return NONE }
+    if is_wait(t, at) { at = t.nodes[at].first }
+    if bloodwork.tokens.among(vi_call(t, at, w), VITEST_HOISTED) { at } else { NONE }
+}
+
+/// `vi.mock()` and `vi.hoisted()` run before the imports. A name made that way exists before them too.
+fn lift_vitest(t: bloodwork.tree.Tree, mut w: Work) {
+    let names: Set<str> = Set.new()
+    let calls = ""
+    let count: u64 = 0
+    for n in t.kids(t.root) {
+        if hoisted_call(t, n, w) == NONE { continue }
+        let open = "function* __vi$count() { "
+        if t.nodes[n].kind is .Phrase {
+            w.insert(t.nodes[n].start, open)
+        } else {
+            let first = t.nodes[n].first
+            pattern_names(t, first, mut names)
+            w.put(t.nodes[n].start, t.nodes[first].start, "${open}void 0, ")
+        }
+        w.insert(t.nodes[n].end, " }")
+        calls.push("yield* __vi$count();")
+        count += 1
+    }
+    if !names.is_empty() { w.first.push("let ${std.text.join([n.clone() for n in names.items_view()], ", ")};") }
+    w.first.push(calls)
+}
+
 fn unquoted(text: str) -> str { text[1..text.len() - 1].clone() }
 
 /// A readable name for a module, for the error messages people see.
@@ -198,14 +296,18 @@ fn alias(from: str, number: u64) -> str {
 }
 
 /// In `export { a as b }`, others see `b`, which `outer` is here.
-fn getter(outer: str, value: str) -> str { "Object.defineProperty(exports, \"$outer\", { enumerable: true, get: () => $value });" }
+fn getter(outer: str, value: str) -> str { "Object.defineProperty(exports, \"$outer\", { configurable: true, enumerable: true, get: () => $value });" }
 
 fn exports_default(names: Vec<bloodwork.tree.Binding>) -> bool { names.any({ b => b.outer == "default" }) }
 
-fn required(from: str, names: Vec<bloodwork.tree.Binding>, interop: bool) -> str {
+/// Loads a module. A file that waits also waits for the mocks a module still needs.
+fn load(from: str, waits: bool) -> str { if waits { "(yield __need(module, $from))" } else { "require($from)" } }
+
+fn required(from: str, names: Vec<bloodwork.tree.Binding>, interop: bool, waits: bool) -> str {
     let with_default = interop && exports_default(names)
     let only_default = !names.any({ b => b.outer != "default" })
-    if !with_default { "require($from)" } else if only_default { "__default(require($from))" } else { "__star(require($from))" }
+    let loaded = load(from, waits)
+    if !with_default { loaded } else if only_default { "__default($loaded)" } else { "__star($loaded)" }
 }
 
 fn write_enums(t: bloodwork.tree.Tree, mut w: Work) {
@@ -254,19 +356,26 @@ fn write_imports(t: bloodwork.tree.Tree, interop: bool, exported: Set<str>, mut 
         let kept = m.bare || w.used.contains(m.star) || w.used.contains(m.required) || exported.contains(m.star) || exported.contains(m.required) ||
             m.names.any({ b => w.used.contains(b.inner) || exported.contains(b.inner) })
         let name = alias(from, i)
+        let from_vitest = unquoted(from) == VITEST
+        let loaded = load(from, w.waits && !from_vitest)
         let text = if !kept || (unquoted(from) == TEST_GLOBALS) {
             ""
         } else if m.bare {
-            "require($from);"
+            "$loaded;"
         } else if !m.required.is_empty() {
-            "const ${m.required} = require($from);"
+            "const ${m.required} = $loaded;"
         } else if !m.star.is_empty() {
-            let whole = if interop { "__star(require($from))" } else { "require($from)" }
+            let whole = if interop { "__star($loaded)" } else { loaded.clone() }
             if m.names.is_empty() { "const ${m.star} = $whole;" } else { "const $name = $whole, ${m.star} = $name;" }
         } else {
-            "const $name = ${required(from, m.names, interop)};"
+            "const $name = ${required(from, m.names, interop, w.waits && !from_vitest)};"
         }
-        w.put(m.start, m.end, text)
+        if from_vitest {
+            w.first.push(text)
+            w.put(m.start, m.end, "")
+        } else {
+            w.put(m.start, m.end, text)
+        }
     }
 }
 
@@ -317,7 +426,7 @@ fn write_exports(t: bloodwork.tree.Tree, interop: bool, own: Set<str>, mut w: Wo
                 let text = ""
                 if !e.from.is_empty() && !e.names.is_empty() {
                     let name = alias(e.from, t.imports.len() + i)
-                    text.push("const $name = ${required(e.from, e.names, interop)};")
+                    text.push("const $name = ${required(e.from, e.names, interop, w.waits)};")
                     for b in e.names { text.push(getter(b.inner, "$name.${b.outer}")) }
                 } else {
                     for b in e.names {
@@ -344,7 +453,7 @@ fn write_exports(t: bloodwork.tree.Tree, interop: bool, own: Set<str>, mut w: Wo
 }
 
 /// Applies the edits. One inside a removed piece goes with it.
-fn apply(source: str, first: str, mut edits: Vec<bloodwork.tree.Edit>) -> str fails { std.Malformed } {
+fn apply(source: str, first: str, last: str, mut edits: Vec<bloodwork.tree.Edit>) -> str fails { std.Malformed } {
     edits.sort_by({ (a: bloodwork.tree.Edit, b: bloodwork.tree.Edit) -> std.Ordering =>
         if a.start != b.start {
             a.start.cmp(b.start)
@@ -366,6 +475,8 @@ fn apply(source: str, first: str, mut edits: Vec<bloodwork.tree.Edit>) -> str fa
         at = e.end
     }
     out.push_str(source[at..source.len()])
+    if !last.is_empty() && !source.ends_with("\n") && source[(source.rfind("\n") ?? 0)..source.len()].contains("//") { out.push_str("\n") }
+    out.push_str(last)
     out.to_str()?
 }
 
@@ -378,7 +489,22 @@ pub fn from_typescript(source: str, interop: bool) -> str fails { bloodwork.toke
     }
     if early_field(t) is .Some(at) { fail bloodwork.tokens.Refused { at, want: "a field that does not read a constructor parameter" } }
 
-    let w = Work { names: Map.new(), used: Set.new(), edits: [], scopes: [], first: "" }
+    let own = declared(t, t.root)
+    let w = Work {
+        names: Map.new()
+        used: Set.new()
+        edits: []
+        closings: []
+        scopes: []
+        first: ""
+        vi: Set.new()
+        global_vi: Set.new()
+        waits: waits_here(t, t.root)
+        inside: 0
+        lifted: Set.new()
+        refused: .None
+    }
+    for name in ["vi", "vitest"] { if !own.contains(name) { let _new = w.vi.insert(name.clone()) } }
     for i in 0..t.imports.len() {
         let m = t.imports[i]
         let is_globals = unquoted(m.from) == TEST_GLOBALS
@@ -386,6 +512,7 @@ pub fn from_typescript(source: str, interop: bool) -> str fails { bloodwork.toke
         for b in m.names {
             let value = if !is_globals { "$name.${b.outer}" } else if b.outer == b.inner { "" } else { b.outer.clone() }
             w.names.insert(b.inner.clone(), value)
+            if unquoted(m.from) == VITEST && (b.outer == "vi" || b.outer == "vitest") { let _new = w.vi.insert(b.inner.clone()) }
         }
         if !m.star.is_empty() { w.names.insert(m.star.clone(), "") }
         if !m.required.is_empty() { w.names.insert(m.required.clone(), "") }
@@ -399,17 +526,26 @@ pub fn from_typescript(source: str, interop: bool) -> str fails { bloodwork.toke
         }
         if e.kind is .Listed && e.from.is_empty() { for b in e.names { let _new = listed.insert(b.outer.clone()) } }
     }
+    for n in t.kids(t.root) {
+        let call = hoisted_call(t, n, w)
+        if call != NONE { let _new = w.lifted.insert(call) }
+    }
     walk(t, t.root, mut w)
+    if w.refused is .Some(why) { fail bloodwork.tokens.Refused { at: why.at, want: why.want.clone() } }
     walk_enums(t, mut w)
+    let uses_vitest = !w.global_vi.is_empty() || t.imports.any({ m => unquoted(m.from) == VITEST && m.names.any({ b => w.used.contains(b.inner) }) })
+    w.waits = w.waits || uses_vitest
+    for name in w.global_vi.items_view() { w.first.push("const $name = require(\"vitest\").$name;") }
     write_imports(t, interop, listed, mut w)
-    write_exports(t, interop, declared(t, t.root), mut w)
+    write_exports(t, interop, own, mut w)
     write_enums(t, mut w)
     lift_mocks(t, mut w)
+    lift_vitest(t, mut w)
 
-    let Work { edits, first, .. } = move w
-    let all: Vec<bloodwork.tree.Edit> = []
+    let Work { edits, closings, first, waits, .. } = move w
+    let all = move closings
     for e in t.edits { all.push(e.clone()) }
     for e in move edits { all.push(move e) }
     let head = if t.module { "\"use strict\";Object.defineProperty(exports, \"__esModule\", { value: true });" } else { "\"use strict\";" }
-    apply(source, "$head$first", mut all)?
+    if waits { apply(source, "${head}return __run(module, function* () {$first", "});", mut all)? } else { apply(source, "$head$first", "", mut all)? }
 }

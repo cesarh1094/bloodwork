@@ -4,7 +4,7 @@
 
 Runs your TypeScript tests, and finds the bugs they would miss.
 
-One small program, written in [Blood](https://github.com/anomalyco/blood). It does the work of a test runner (Jest), a bug planter (Stryker) and a property tester (fast-check). Nothing to add to your project, nothing to set up.
+One small program, written in [Blood](https://github.com/anomalyco/blood). It does the work of a test runner (Jest or Vitest), a bug planter (Stryker) and a property tester (fast-check). Nothing to add to your project, nothing to set up.
 
 ## Use it
 
@@ -46,7 +46,22 @@ It ends with 1 when a test failed, also without a bug in the code, 2 when it cou
 
 ## Writing tests
 
-Tests look like Jest tests: `describe`, `it`, `expect`, `jest.fn()`, `jest.mock()`, fake timers, `it.each`. Importing `fast-check` works too, without installing it:
+Tests look like Jest tests or Vitest tests. Keep the ones you have:
+
+```ts
+import { expect, it, vi } from 'vitest';
+import { checkout } from './shop';
+
+vi.mock('./bank', () => ({ charge: vi.fn(() => 'paid') }));
+
+it('charges the total', async () => {
+  await expect(checkout([5, 7])).resolves.toBe('paid');
+});
+```
+
+Nothing to switch on. A file that imports `vitest` gets Vitest's rules, any other file gets Jest's. Without imports, a project with `vitest` and no `jest` in its `package.json` gets Vitest's.
+
+Importing `fast-check` works too, without installing it:
 
 ```ts
 import fc from 'fast-check';
@@ -60,7 +75,7 @@ it('never asks for less than the items cost', () => {
 });
 ```
 
-For types in your editor, add `@types/jest` and `fast-check` as dev dependencies. bloodwork itself does not read them.
+For types in your editor, add `@types/jest` or `vitest`, and `fast-check`, as dev dependencies. bloodwork itself does not read them.
 
 ## Settings
 
@@ -87,7 +102,7 @@ From any language, run `bloodwork --json` or `bloodwork mutate --json` and read 
 From Blood, add the package and call it. [`src/api.blood`](src/api.blood) is the whole API:
 
 ```sh
-blood pkg add github:cesarh1094/bloodwork@v0.1.1 --caps Fs,Process,Clock,Stdio,Scheduler
+blood pkg add github:cesarh1094/bloodwork@v0.2.0 --caps Fs,Process,Clock,Stdio,Scheduler
 ```
 
 `--caps` lets it read files and start Node. Blood packages may do neither unless you say so.
@@ -119,8 +134,11 @@ Tests are JavaScript, so something has to run them: a small helper (`helper/*.cj
 ## Limits
 
 - TypeScript on Node only. No browser, no JSX, no `.js` or `.mts` test files.
-- Not supported: decorators, `namespace` with values in it, snapshots, `fc.chain`, top-level `await`. You get a clear message, not a wrong result.
+- Not supported: decorators, `namespace` with values in it, `fc.chain`. You get a clear message, not a wrong result.
+- Snapshots work in Vitest tests only, and are compared, never written. Let Vitest write them.
 - `__mocks__` folders work only with an explicit `jest.mock()`.
+- For Vitest tests: `vitest.config` is not read. Put aliases in `tsconfig.json`, setup files in `bloodwork.json`, and options such as `restoreMocks` in `vi.setConfig()` in a setup file. `vi.mock()` must stand at the top level. `it.concurrent` tests run one by one. `jsdom` and `happy-dom` are not supported.
+- A test that checks the source text of a function can differ, because nothing is reformatted.
 - Tested on macOS (Apple silicon) and Linux. No Windows.
 - Blood is young and still changes. This version is built with Blood 0.0.19, set in `package.blood`.
 
@@ -137,6 +155,7 @@ blood run tools/embed.blood   # after a change in helper/
 ```sh
 cd checks && npm ci
 node same-expect.cjs                    # matchers, against Jest
+node same-vitest.cjs ../self/vitest     # every test, against Vitest
 node same-bugs.cjs ../example/src/cart.ts        # planted bugs, against Stryker
 node same-javascript.cjs ../example/src/cart.ts  # JavaScript, against TypeScript
 ```
@@ -145,7 +164,7 @@ GitHub runs all of this on every push, on macOS and Linux.
 
 ## Credit
 
-The bugs follow [Stryker](https://github.com/stryker-mutator/stryker-js) and [weapon-regex](https://github.com/stryker-mutator/weapon-regex), the tests follow [Jest](https://github.com/jestjs/jest), and the properties follow [fast-check](https://github.com/dubzzz/fast-check). See [NOTICE](NOTICE).
+The bugs follow [Stryker](https://github.com/stryker-mutator/stryker-js) and [weapon-regex](https://github.com/stryker-mutator/weapon-regex), the tests follow [Jest](https://github.com/jestjs/jest) and [Vitest](https://github.com/vitest-dev/vitest), and the properties follow [fast-check](https://github.com/dubzzz/fast-check). See [NOTICE](NOTICE).
 
 ## License
 

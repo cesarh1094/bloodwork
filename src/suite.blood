@@ -43,7 +43,7 @@ fn work(queue: std.sync.Mutex<Queue>, setup: str, number: u64) needs { std.sys.P
             path: path.clone()
             ms: (report.load_us + report.run_us) / 1000
             passed: report.times.len() - std.num.min(failed, report.times.len())
-            skipped: report.names.fold(0, { (n: u64, name: str) -> u64 => if name.is_empty() { n + 1 } else { n } })
+            skipped: report.names.fold(report.skipped, { (n: u64, name: str) -> u64 => if name.is_empty() { n + 1 } else { n } })
             failures: failures.clone()
             retried: if failed_at_all { "" } else { report.retried.clone() }
         }) }

@@ -44,10 +44,10 @@ function sameParts(a, b, rules, seen, strictly) {
 function same(a, b, rules = [items], seen = [], strictly = false) {
   const [looseA, looseB] = [isLoose(a), isLoose(b)];
   if (looseA !== looseB) {
-    return looseA ? a.asymmetricMatch(b) : b.asymmetricMatch(a);
+    return looseA ? a.asymmetricMatch(b, rules) : b.asymmetricMatch(a, rules);
   }
   for (const rule of rules) {
-    const decided = rule(a, b, rules, seen);
+    const decided = rule(a, b, rules, seen, strictly);
     if (decided !== undefined) {
       return decided;
     }
@@ -164,7 +164,9 @@ function near(a, b, digits = 2) {
 }
 
 const loose = (label, check) => (sample) => ({
-  asymmetricMatch: (value) => check(value, sample),
+  label,
+  sample,
+  asymmetricMatch: (value, rules) => check(value, sample, rules),
   [inspect.custom]: () => `${label}(${inspect(sample)})`
 });
 const KINDS = new Map([
@@ -529,5 +531,21 @@ module.exports = {
     }
   ),
   finishTally,
-  same
+  same,
+  parts: {
+    has,
+    holes,
+    isLoose,
+    isObject,
+    items,
+    keysOf,
+    loose,
+    matching,
+    misuse,
+    near,
+    need,
+    ordered,
+    show,
+    types
+  }
 };

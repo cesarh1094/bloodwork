@@ -16,17 +16,17 @@ const block = (name, parent) => ({
 });
 
 function createCollector() {
-  const suite = { top: block('', undefined), tests: [], focused: false };
-  let current = suite.top;
+  const top = block('', undefined);
+  const suite = { top, current: top, tests: [], focused: false };
 
   const describing = (flags) => (name, body) => {
-    const next = Object.assign(block(String(name), current), flags);
-    current.children.push(next);
-    current = next;
+    const next = Object.assign(block(String(name), suite.current), flags);
+    suite.current.children.push(next);
+    suite.current = next;
     try {
       body();
     } finally {
-      current = next.parent;
+      suite.current = next.parent;
     }
   };
   const testing = (flags) => (name, run, timeout) => {
@@ -35,13 +35,13 @@ function createCollector() {
       name: String(name),
       run,
       timeout,
-      parent: current,
+      parent: suite.current,
       index: suite.tests.length,
-      skip: current.skip,
-      only: current.only,
+      skip: suite.current.skip,
+      only: suite.current.only,
       ...flags
     };
-    current.children.push(test);
+    suite.current.children.push(test);
     suite.tests.push(test);
   };
   const focus = (make) => (...args) => {
@@ -72,7 +72,7 @@ function createCollector() {
     register.each = createEach(register);
   });
   const hook = (kind) => (run, timeout) =>
-    current.hooks[kind].push({ run, timeout });
+    suite.current.hooks[kind].push({ run, timeout });
 
   return {
     suite,
@@ -141,6 +141,9 @@ function createRunner({ defaultTimeout, onExpire }) {
   }
 
   async function runTest(test, limit) {
+    if (test.runWith) {
+      return test.runWith((step, label) => call(step, label, limit));
+    }
     const blocks = chain(test.parent);
     let failure;
     const attempt = async (step, label) => {
@@ -202,12 +205,12 @@ function createRunner({ defaultTimeout, onExpire }) {
       } else if (inside(child)) {
         on.start(child);
         const result = await runTest(child, on.limit);
-        failed = result && {
+        failed = result?.error && {
           test: child.index,
           name: fullName(child),
           error: result.error
         };
-        on.end(child, failed);
+        on.end(child, failed, result?.skipped);
       }
       failure ??= failed;
       if (failure && on.bail) {
@@ -222,6 +225,7 @@ function createRunner({ defaultTimeout, onExpire }) {
 }
 
 module.exports = {
+  block,
   createCollector,
   createRunner,
   enabled,
