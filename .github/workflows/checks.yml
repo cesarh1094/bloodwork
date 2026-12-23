@@ -1,0 +1,89 @@
+name: checks
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tests:
+    name: ${{ matrix.os }}, Node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+        node: [18, 20, 24]
+        include:
+          - os: macos-15
+            node: 24
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: anomalyco/blood/.github/actions/setup-blood@2d107f137191b2c89b36998034017627a48fbf34 # v0.0.19
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Install the way a user does
+        run: |
+          ./install.sh "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Blood tests
+        run: |
+          blood check
+          blood test
+      - name: The built-in helper matches helper/
+        run: |
+          blood run tools/embed.blood
+          git diff --exit-code
+      - name: Tests of the Node helper
+        working-directory: self
+        run: bloodwork
+      - name: Example, tests then planted bugs
+        working-directory: example
+        run: |
+          bloodwork
+          bloodwork mutate | tee "$RUNNER_TEMP/mutate.txt"
+          grep -q "12 of 14 bugs" "$RUNNER_TEMP/mutate.txt"
+
+  compare:
+    name: same as Jest, Stryker and TypeScript
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: anomalyco/blood/.github/actions/setup-blood@2d107f137191b2c89b36998034017627a48fbf34 # v0.0.19
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: checks/package-lock.json
+      - run: ./install.sh build
+      - run: npm ci
+        working-directory: checks
+      - name: expect gives the same verdicts as Jest
+        working-directory: checks
+        run: node same-expect.cjs 200000 1
+      - name: Same planted bugs as Stryker
+        working-directory: checks
+        run: node same-bugs.cjs ../example/src/*.ts ../self/src/*.ts
+      - name: Same JavaScript as TypeScript
+        working-directory: checks
+        run: node same-javascript.cjs ../example/src/*.ts ../self/src/*.ts
+      - name: Random broken files never crash the parser
+        env:
+          BLOOD_TEST_TIMEOUT_MS: 120000
+        run: |
+          blood test -k "any text" --seeds 20000 --release
+          blood test -k "broken file" --seeds 20000 --release

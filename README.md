@@ -1,5 +1,7 @@
 # bloodwork
 
+[![checks](https://github.com/cesarh1094/bloodwork/actions/workflows/checks.yml/badge.svg?branch=main)](https://github.com/cesarh1094/bloodwork/actions/workflows/checks.yml)
+
 Runs your TypeScript tests, and finds the bugs they would miss.
 
 One small program, written in [Blood](https://github.com/anomalyco/blood). It does the work of a test runner (Jest), a bug planter (Stryker) and a property tester (fast-check). Nothing to add to your project, nothing to set up.
@@ -118,14 +120,13 @@ Tests are JavaScript, so something has to run them: a small helper (`helper/*.cj
 - TypeScript on Node only. No browser, no JSX, no `.js` or `.mts` test files.
 - Not supported: decorators, `namespace` with values in it, snapshots, `fc.chain`, top-level `await`. You get a clear message, not a wrong result.
 - `__mocks__` folders work only with an explicit `jest.mock()`.
-- Tested on macOS with Apple silicon. Linux should work but is not tested yet. No Windows.
-- Blood is young and still changes. This version was built with Blood 0.0.19.
+- Tested on macOS (Apple silicon) and Linux. No Windows.
+- Blood is young and still changes. This version is built with Blood 0.0.19, set in `package.blood`.
 
 ## Work on it
 
 ```sh
 blood test                    # the Blood tests
-blood lint
 cd self && bloodwork          # tests of the Node helper, run by bloodwork itself
 blood run tools/embed.blood   # after a change in helper/
 ```
@@ -133,11 +134,13 @@ blood run tools/embed.blood   # after a change in helper/
 [`checks/`](checks) compares bloodwork with the real tools. Only that folder needs npm:
 
 ```sh
-cd checks && npm install
+cd checks && npm ci
 node same-expect.cjs                    # matchers, against Jest
 node same-bugs.cjs ../example/src/cart.ts        # planted bugs, against Stryker
 node same-javascript.cjs ../example/src/cart.ts  # JavaScript, against TypeScript
 ```
+
+GitHub runs all of this on every push, on macOS and Linux.
 
 ## Credit
 

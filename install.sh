@@ -7,6 +7,7 @@ if ! command -v blood >/dev/null; then
   exit 1
 fi
 mkdir -p "$into"
+blood pkg fetch
 blood build --release -o "$into/bloodwork"
 case ":$PATH:" in
   *":$into:"*) echo "Ready. Go to a project and run: bloodwork" ;;
