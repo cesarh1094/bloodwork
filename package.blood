@@ -1,6 +1,6 @@
 Package {
     name: "bloodwork"
-    version: "0.3.2"
+    version: "0.3.3"
     toolchain: "0.0.19"
     src: "src"
     entry: "bloodwork.main"

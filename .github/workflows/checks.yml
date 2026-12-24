@@ -68,6 +68,12 @@ jobs:
           cd self/mutate
           bloodwork mutate --workers 1 > "$RUNNER_TEMP/broken.txt" && exit 1 || [ $? = 1 ]
           grep "5 of 7 bugs. 1 missed, 1 not covered" "$RUNNER_TEMP/broken.txt"
+      - name: A test that ends Node is named, with the reason
+        working-directory: self/crash
+        run: |
+          bloodwork > "$RUNNER_TEMP/crash.txt" && exit 1 || [ $? = 1 ]
+          grep "kills Node" "$RUNNER_TEMP/crash.txt"
+          grep "Node was stopped by signal 6" "$RUNNER_TEMP/crash.txt"
       - name: A config that picks no test file
         working-directory: self/none
         run: bloodwork && exit 1 || [ $? = 2 ]

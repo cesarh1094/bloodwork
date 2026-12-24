@@ -1,54 +1,120 @@
 namespace bloodwork.plan
 
-fn cover(id: u64, loading: bool) -> bloodwork.host.Cover {
-    bloodwork.host.Cover { id, hits: 1, loading, hooked: false, tests: [0] }
+const BUGS: u64 = 12
+
+/// What a bug does to the tests of one file.
+@derive(Copy, Eq)
+enum Effect { Unreached, Passes, Fails, Hangs }
+
+/// How a test file behaves without bugs, or when it is loaded again.
+@derive(Copy, Eq)
+enum Health { Fine, FailsFirst, FailsAgain }
+
+struct World {
+    health: Vec<Health>
+    effects: Vec<Vec<Effect>>
 }
 
-fn planned(mut t: std.Tape) -> (State, Set<u64>) {
-    let files: Vec<File> = []
-    let known: Set<u64> = Set.new()
-    for id in 0..12u64 { let _new = known.insert(id) }
-    for i in 0..t.uint_span(1, 5) {
-        let f = File.new("file$i")
-        f.load_us = t.uint_span(0, 1000)
-        f.run_us = t.uint_span(0, 1000)
-        for id in 0..12u64 { if t.bool() { f.covers.push(cover(id, t.bool())) } }
-        f.schedule([bloodwork.host.Time { index: 0, us: t.uint_span(0, 1000) }], known, false)
-        files.push(move f)
+fn invented(mut t: std.Tape) -> World {
+    let w = World { health: [], effects: [] }
+    for _file in 0..t.uint_span(1, 5) {
+        w.health.push(match t.pick(6) { 0 => .FailsFirst, 1 => .FailsAgain, _ => .Fine })
+        w.effects.push([match t.pick(8) { 0 | 1 | 2 => .Unreached, 3 => .Fails, 4 => .Hangs, _ => .Passes } for _bug in 0..BUGS])
     }
-    (State { files, waiting: [], busy: 0, caught: Set.new(), running: Map.new(), lines: [], restarts: 0 }, move known)
+    w
 }
 
-test "every mutant is tried in every file that reaches it unless it was caught, and the plan ends" (seed: u64) {
-    let t = std.tape.fresh_biased(seed)
-    let (s, _known) = planned(mut t)
+fn first_report(w: World, file: u64, mut t: std.Tape) -> bloodwork.trial.Report {
+    bloodwork.trial.Report {
+        failures: if w.health[file] == .FailsFirst { ["it fails"] } else { [] }
+        names: []
+        times: [bloodwork.host.Time { index: 0, us: t.uint_span(0, 1000) }]
+        covers: [bloodwork.host.Cover { id, hits: 1, loading: t.bool(), hooked: t.bool(), tests: [0] } for id in 0..BUGS if w.effects[file][id] != .Unreached]
+        load_us: t.uint_span(0, 1000)
+        run_us: t.uint_span(0, 1000)
+        skipped: 0
+        retried: ""
+    }
+}
+
+fn why(file: u64) -> bloodwork.trial.Failure { bloodwork.trial.Failure { index: 0, name: "test of file$file", message: "" } }
+
+fn alone(w: World, c: bloodwork.trial.Case) -> bloodwork.trial.Verdict {
+    if w.health[c.file] == .FailsAgain { return .Broken }
+    match w.effects[c.file][c.on[0]] {
+        .Fails => .Killed(why(c.file))
+        .Hangs => .Timeout
+        _ => .Survived { flaky: false }
+    }
+}
+
+/// One bug can keep another from being reached, so only some of a group act.
+fn together(w: World, c: bloodwork.trial.Case, mut t: std.Tape) -> Option<bloodwork.trial.Outcome> {
+    if w.health[c.file] == .FailsAgain { return .None }
+    let reached = [id for id in c.on if t.bool()]
+    let seen = [w.effects[c.file][id] for id in reached]
+    if seen.contains(.Hangs) { return .Some(.TimedOut) }
+    if seen.contains(.Fails) { return .Some(.Failed(why(c.file))) }
+    .Some(.Passed { hits: 1, reached })
+}
+
+/// Three workers take turns in any order until the plan says it is done.
+fn played(w: World, mut t: std.Tape) -> Option<State> {
+    let s = State.new(["file$i" for i in 0..w.health.len()], BUGS, t.bool())
     let places: Vec<Option<u64>> = [.None, .None, .None]
-    let held: Vec<Option<(u64, Vec<u64>)>> = [.None, .None, .None]
-    let tried: Set<(u64, u64)> = Set.new()
-    let ended = false
+    let held: Vec<Task> = [.Wait, .Wait, .Wait]
     for _turn in 0..5000u64 {
-        let w = t.pick(3)
-        if held[w] is .Some(job) {
-            for c in job.1 {
-                let id = s.files[job.0].covers[c].id
-                let _new = tried.insert((job.0, id))
-                if t.pick(4) == 0 { let _caught = s.caught.insert(id) }
+        let at = t.pick(3)
+        match std.mem.replace(mut held[at], .Wait) {
+            .First(file) => s.ran(file, first_report(w, file, mut t))
+            .Try { file, covers } => {
+                let c = s.case_of(file, covers)
+                if covers.len() == 1 { s.tried(c, covers, alone(w, c)) } else { s.tried_together(c, covers, together(w, c, mut t)) }
             }
-            s.release(job.0, job.1)
-            held[w] = .None
+            _ => {
+                let place = places[at]
+                let task = s.next(mut place)
+                places[at] = place
+                if task is .Done { return .Some(move s) }
+                held[at] = move task
+            }
+        }
+    }
+    .None
+}
+
+fn check_verdicts(w: World, s: State) {
+    let found = s.verdicts()
+    let broken = [b.path.clone() for b in s.broken()]
+    assert found.len() == BUGS
+    for id in 0..BUGS {
+        let f = found[id]
+        let reaching = [i for i in 0..w.health.len() if w.effects[i][id] != .Unreached]
+        let sound = [i for i in reaching if w.health[i] == .Fine]
+        let catching = [i for i in sound if w.effects[i][id] != .Passes]
+        if !catching.is_empty() {
+            assert catching.any({ i =>
+                let fails = w.effects[i][id] == .Fails
+                f.testFile == "file$i" && f.verdict == (if fails { .Caught } else { .TimedOut }) && f.r#test == (if fails { "test of file$i" } else { "" })
+            })
             continue
         }
-        let place = places[w]
-        let task = s.next(mut place)
-        places[w] = place
-        match task {
-            .Try { file, covers } => held[w] = .Some((file, covers.clone()))
-            .Done => { ended = true; break }
-            .Wait | .First(_) => {}
-        }
+        let want: bloodwork.Verdict = if !sound.is_empty() { .Missed } else if !reaching.is_empty() { .Undecided } else { .NotCovered }
+        assert f.verdict == want
+        assert f.testFile == ""
+        for i in reaching { assert w.health[i] == .Fine || broken.contains("file$i") }
     }
-    assert ended
-    for i in 0..s.files.len() {
-        for c in s.files[i].covers { assert s.caught.contains(c.id) || tried.contains((i, c.id)) }
+    for i in 0..w.health.len() {
+        if w.health[i] == .Fine { assert !broken.contains("file$i") }
+        if w.health[i] == .FailsFirst { assert broken.contains("file$i") }
+    }
+}
+
+test "every run ends with the right verdict on every bug" (seed: u64) {
+    let t = std.tape.fresh_biased(seed)
+    for _run in 0..100u64 {
+        let w = invented(mut t)
+        let .Some(s) = played(w, mut t) else { assert false; return }
+        check_verdicts(w, s)
     }
 }

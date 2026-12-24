@@ -1,5 +1,7 @@
 namespace bloodwork.plan
 
+const AGAIN: str = "Fails when loaded again"
+
 /// How a file must be loaded again so its tests still pass.
 @derive(Copy, Eq)
 pub enum Clean { Unchecked, App, Vendor, Process, Broken }
@@ -9,49 +11,58 @@ pub enum Clean { Unchecked, App, Vendor, Process, Broken }
 pub enum Reuse { InPlace, Reload }
 
 /// Mutants of one file to try together, as positions in `File.covers`.
-pub struct Job {
-    pub covers: Vec<u64>
-    pub us: u64
+struct Job {
+    covers: Vec<u64>
+    us: u64
 }
 
-pub struct File {
-    pub path: str
-    pub covers: Vec<bloodwork.host.Cover>
-    pub jobs: Vec<Job>
-    pub load_us: u64
-    pub run_us: u64
-    pub clean: Clean
-    pub reuse: Reuse
-    pub workers: u64
-    pub opened: bool
-    pub broken: str
+struct File {
+    path: str
+    covers: Vec<bloodwork.host.Cover>
+    jobs: Vec<Job>
+    load_us: u64
+    run_us: u64
+    clean: Clean
+    reuse: Reuse
+    workers: u64
+    opened: bool
+    broken: str
 }
 
-pub fn File.new(path: str) -> File {
+fn File.new(path: str) -> File {
     File { path: path.clone(), covers: [], jobs: [], load_us: 0, run_us: 0, clean: .Unchecked, reuse: .InPlace, workers: 0, opened: false, broken: "" }
 }
 
-@derive(std.Json)
-pub struct Line {
-    pub id: str
+/// What is known about one bug.
+pub struct Found {
+    pub verdict: bloodwork.Verdict
+    /// The test that noticed, and its file.
+    pub r#test: str
     pub testFile: str
-    pub status: str
-    pub killedBy: str
-    pub reason: str
-    pub grouped: u64
-    pub reload: bool
-    pub flaky: bool
-    pub ms: u64
 }
 
+/// All that a run of many bugs knows. Workers ask what to do `next`, and tell what they saw.
 pub struct State {
-    pub files: Vec<File>
-    pub waiting: Vec<u64>
-    pub busy: u64
-    pub caught: Set<u64>
-    pub running: Map<u64, u64>
-    pub lines: Vec<Line>
-    pub restarts: u64
+    priv files: Vec<File>
+    priv waiting: Vec<u64>
+    priv busy: u64
+    priv running: Map<u64, u64>
+    priv found: Map<u64, Found>
+    priv bugs: u64
+    priv keep: bool
+}
+
+/// Tries the bugs from 0 to `bugs`. With `keep`, `beforeAll` stays in place between them.
+pub fn State.new(paths: Vec<str>, bugs: u64, keep: bool) -> State {
+    State {
+        files: [File.new(f) for f in paths]
+        waiting: [i for i in 0..paths.len()]
+        busy: 0
+        running: Map.new()
+        found: Map.new()
+        bugs
+        keep
+    }
 }
 
 pub enum Task {
@@ -64,13 +75,12 @@ pub enum Task {
 fn sum(values: Vec<u64>) -> u64 { values.fold(0, { (a: u64, b: u64) -> u64 => a + b }) }
 
 /// Turns what a first run saw into jobs: one per mutant, and one group for the mutants that act while the file loads.
-pub fn File.schedule(mut f: File, times: Vec<bloodwork.host.Time>, known: Set<u64>, keep: bool) {
+fn File.schedule(mut f: File, times: Vec<bloodwork.host.Time>, keep: bool) {
     let cost: Map<u64, u64> = Map.new()
     for t in times { cost.insert(t.index, t.us) }
     let group: Vec<u64> = []
     for i in 0..f.covers.len() {
         let c = f.covers[i]
-        if !known.contains(c.id) { continue }
         let reloads = c.loading || (keep && c.hooked)
         if reloads {
             group.push(i)
@@ -81,6 +91,8 @@ pub fn File.schedule(mut f: File, times: Vec<bloodwork.host.Time>, known: Set<u6
     if !group.is_empty() { f.jobs.push(Job { covers: move group, us: 3 * (f.load_us + f.run_us) }) }
 }
 
+fn State.is_caught(s: State, id: u64) -> bool { s.found.lookup(id) is .Some(f) && !(f.verdict is .Missed) }
+
 fn is_running(s: State, id: u64) -> bool { (s.running.get(id) ?? 0) > 0 }
 
 /// Drops mutants another file already caught.
@@ -88,7 +100,7 @@ fn prune(mut s: State, file: u64) {
     let kept: Vec<Job> = []
     let jobs = std.mem.replace(mut s.files[file].jobs, [])
     for job in move jobs {
-        let left = [i for i in job.covers if !s.caught.contains(s.files[file].covers[i].id)]
+        let left = [i for i in job.covers if !s.is_caught(s.files[file].covers[i].id)]
         if !left.is_empty() { kept.push(Job { covers: left, us: job.us }) }
     }
     s.files[file].jobs = move kept
@@ -169,10 +181,114 @@ pub fn State.next(mut s: State, mut current: Option<u64>) -> Task {
 pub fn State.is_done(s: State) -> bool { s.waiting.is_empty() && s.busy == 0 && s.files.all({ f => f.jobs.is_empty() }) }
 
 /// Gives back a task's mutants.
-pub fn State.release(mut s: State, file: u64, covers: Vec<u64>) {
+fn State.release(mut s: State, file: u64, covers: Vec<u64>) {
     for c in covers {
         let id = s.files[file].covers[c].id
         s.running.insert(id, (s.running.get(id) ?? 1) - 1)
     }
     s.busy -= 1
+}
+
+pub fn State.path(s: State, file: u64) -> str { s.files[file].path.clone() }
+
+/// Takes in the first run of a file, without bugs.
+pub fn State.ran(mut s: State, file: u64, report: bloodwork.trial.Report) {
+    s.files[file].load_us = report.load_us
+    s.files[file].run_us = report.run_us
+    if !report.times.is_empty() { s.files[file].covers = report.covers.clone() }
+    if report.failures.is_empty() {
+        s.files[file].schedule(report.times, s.keep)
+    } else {
+        s.files[file].broken = std.text.join(report.failures, "\n")
+    }
+    s.busy -= 1
+}
+
+/// What `trial` needs to try these mutants.
+pub fn State.case_of(s: State, file: u64, covers: Vec<u64>) -> bloodwork.trial.Case {
+    let f = s.files[file]
+    let hits: u64 = 0
+    for c in covers { hits += f.covers[c].hits }
+    let first = f.covers[covers[0]]
+    bloodwork.trial.Case {
+        file
+        path: f.path.clone()
+        on: [f.covers[c].id for c in covers]
+        tests: if first.hooked { [] } else { first.tests.clone() }
+        hits
+        reloads: first.loading || (s.keep && first.hooked)
+        run_us: f.run_us
+        load_us: f.load_us
+        keep: s.keep
+        clean: f.clean
+        reuse: f.reuse
+    }
+}
+
+/// A catch in any file beats a pass in another.
+fn note(mut s: State, id: u64, verdict: bloodwork.Verdict, r#test: str, testFile: str) {
+    if verdict is .Missed && s.found.contains(id) { return }
+    s.found.insert(id, Found { verdict, r#test: r#test.clone(), testFile: testFile.clone() })
+}
+
+/// Takes in what one mutant did.
+pub fn State.tried(mut s: State, c: bloodwork.trial.Case, covers: Vec<u64>, verdict: bloodwork.trial.Verdict) {
+    match verdict {
+        .Survived { .. } => note(mut s, c.on[0], .Missed, "", "")
+        .Killed(why) => note(mut s, c.on[0], .Caught, why.name, c.path)
+        .Timeout => note(mut s, c.on[0], .TimedOut, "", c.path)
+        .Broken => s.files[c.file].broken = AGAIN
+    }
+    s.files[c.file].clean = c.clean
+    s.files[c.file].reuse = c.reuse
+    s.release(c.file, covers)
+}
+
+/// Takes in what several mutants did together. Only those that ran and broke nothing are decided, and the others go back in smaller groups.
+pub fn State.tried_together(mut s: State, c: bloodwork.trial.Case, covers: Vec<u64>, outcome: Option<bloodwork.trial.Outcome>) {
+    match outcome {
+        .None => s.files[c.file].broken = AGAIN
+        .Some(.Passed { reached, .. }) => {
+            for id in reached { note(mut s, id, .Missed, "", "") }
+            let left = [i for i in covers if !reached.contains(s.files[c.file].covers[i].id)]
+            requeue(mut s, c.file, left, if reached.is_empty() { covers.len() } else { 1 })
+        }
+        .Some(_) => requeue(mut s, c.file, covers, 2)
+    }
+    s.files[c.file].clean = c.clean
+    s.release(c.file, covers)
+}
+
+/// Puts mutants back as this many smaller groups.
+fn requeue(mut s: State, file: u64, covers: Vec<u64>, parts: u64) {
+    let size = std.num.max(1, (covers.len() + parts - 1) / parts)
+    let at: u64 = 0
+    let each = 3 * (s.files[file].load_us + s.files[file].run_us)
+    while at < covers.len() {
+        let end = std.num.min(at + size, covers.len())
+        s.files[file].jobs.push(Job { covers: covers.slice(at, end), us: each })
+        at = end
+    }
+}
+
+/// The last word on every bug, in order.
+pub fn State.verdicts(s: State) -> Vec<Found> {
+    let covered: Set<u64> = Set.new()
+    for f in s.files { for c in f.covers { let _new = covered.insert(c.id) } }
+    [match s.found.lookup(id) {
+        .Some(f) => Found { verdict: f.verdict, r#test: f.r#test.clone(), testFile: f.testFile.clone() }
+        .None => Found { verdict: if covered.contains(id) { .Undecided } else { .NotCovered }, r#test: "", testFile: "" }
+    } for id in 0..s.bugs]
+}
+
+/// The test files that fail without a bug, and why.
+pub fn State.broken(s: State) -> Vec<bloodwork.Skipped> {
+    [bloodwork.Skipped { path: f.path.clone(), isTest: true, why: f.broken.clone() } for f in s.files if !f.broken.is_empty()]
+}
+
+/// How far the run is, for people.
+pub fn State.progress(s: State) -> str {
+    if s.found.is_empty() { return "Running ${s.files.len()} test files without bugs first" }
+    let caught = [id for id in s.found.keys() if s.is_caught(id)]
+    "${s.found.len()} of ${s.bugs} bugs tried, ${caught.len()} caught"
 }

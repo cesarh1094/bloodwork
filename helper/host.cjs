@@ -23,6 +23,8 @@ const { settings, details, name, spots, ...built } = JSON.parse(
 const options = JSON.parse(built.options);
 const onCi = !['', '0', 'false', undefined].includes(process.env.CI);
 const realSetTimeout = setTimeout;
+const { writeSync } = fs;
+const { parse, stringify } = JSON;
 
 guardNetwork(settings.network);
 
@@ -33,16 +35,18 @@ process.stdout.write = (...args) => {
   return true;
 };
 
+process.stderr.write = process.stdout.write;
+
 const { exit } = process;
 process.exit = (code) => {
   throw new Error(`A test called process.exit(${code ?? ''})`);
 };
 
-function send(message) {
-  const bytes = Buffer.from(`\n@${JSON.stringify(message)}\n`);
+function write(line) {
+  const bytes = Buffer.from(`\n${line}\n`);
   for (let sent = 0; sent < bytes.length; ) {
     try {
-      sent += fs.writeSync(1, bytes, sent);
+      sent += writeSync(1, bytes, sent);
     } catch (error) {
       if (error.code !== 'EAGAIN') {
         throw error;
@@ -50,6 +54,8 @@ function send(message) {
     }
   }
 }
+
+const send = (message) => write(`@${stringify(message)}`);
 
 const planted = {
   on: new Set(),
@@ -337,9 +343,15 @@ const commands = {
       start: (test) => {
         running = test;
         planted.test = test.index;
+        if (command.report) {
+          write(`>${test.index}`);
+        }
         startedTest = now();
       },
       end: (test, failed, left) => {
+        if (command.report) {
+          write('>');
+        }
         if (left) {
           skipped += 1;
           return;
@@ -400,7 +412,7 @@ let queue = Promise.resolve();
 createInterface({ input: process.stdin })
   .on('line', (line) => {
     queue = queue.then(async () => {
-      const command = JSON.parse(line);
+      const command = parse(line);
       try {
         send({ ...EMPTY, ...(await commands[command.op](command)) });
       } catch (error) {

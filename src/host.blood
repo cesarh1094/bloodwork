@@ -2,6 +2,7 @@ namespace bloodwork.host
 
 const SCRIPT: str = "helper/host.cjs"
 const START_NS: u64 = 60_000_000_000
+const EXIT_NS: u64 = 1_000_000_000
 
 @derive(std.Json)
 pub struct Setup {
@@ -76,8 +77,11 @@ pub struct Reply {
 pub linear struct Host {
     pub loaded: Option<u64>
     pub stale: bool
+    /// Why the last command got no answer.
+    pub why: str
+    /// The test that runs, when Node says so.
+    pub at: Option<u64>
     priv worn: bool
-    pub restarts: u64
     priv live: Vec<std.sys.IoChild>
     priv inbox: std.bytes.Bytes
     priv setup: str
@@ -89,14 +93,18 @@ pub fn Host.new(setup: str, number: u64) -> Host {
     Host {
         loaded: .None
         stale: false
+        why: ""
+        at: .None
         worn: false
-        restarts: 0
         live: Vec.new_linear()
         inbox: std.bytes.Bytes.new()
         setup: setup.clone()
         number
     }
 }
+
+/// Where Node writes why it had to stop.
+fn last_words(h: Host) -> str { "${h.setup}-${h.number}.txt" }
 
 fn start(h: Host) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command("/usr/bin/env")
@@ -105,7 +113,7 @@ fn start(h: Host) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.I
     std.sys.arg(mut cmd, "node")
     std.sys.arg(mut cmd, "${bloodwork.settings.CACHE}/$SCRIPT")
     std.sys.arg(mut cmd, h.setup)
-    std.sys.spawn_io(cmd, std.sys.SpawnOptions { stderr: std.sys.Stream.Null, own_group: true, ..std.sys.SpawnOptions.piped() })?
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions { stderr: std.sys.Stream.File { path: last_words(h) }, own_group: true, ..std.sys.SpawnOptions.piped() })?
 }
 
 /// The next reply line, or none when the process ended or stayed silent too long.
@@ -120,6 +128,9 @@ fn receive(mut h: Host, timeout_ns: u64) -> Option<Reply> needs { std.sys.Clock 
             if end > 0 && h.inbox.view_of()[0] == '@' {
                 reply = try { .Some(std.json.decode_bytes<Reply>(h.inbox.view_of()[1..end])?) } catch { std.json.Bad { .. } => .None }
                 open = reply is .Some(_)
+                if !open { h.why = "bloodwork cannot read what Node answered" }
+            } else if end > 0 && h.inbox.view_of()[0] == '>' {
+                h.at = try { .Some(std.num.parse_u64(std.bytes.to_str(h.inbox.view_of()[1..end])?)?) } catch { _ => .None }
             }
             h.inbox.consume(end + 1)
             scanned = 0
@@ -127,14 +138,37 @@ fn receive(mut h: Host, timeout_ns: u64) -> Option<Reply> needs { std.sys.Clock 
             scanned = h.inbox.len()
             let now = std.sys.Clock.now()
             open = now < deadline && (h.live[0].read_stdout_within(mut h.inbox, deadline - now) ?? 0) > 0
+            if !open && std.sys.Clock.now() >= deadline { h.why = "Node gave no answer for ${timeout_ns / 1_000_000_000} seconds" }
         }
     }
     reply
 }
 
-pub fn stop(mut h: Host) needs { std.sys.Process } {
+/// What to tell people about a process that ended, from how it ended and what it wrote.
+fn reason(exit: std.sys.Exit, words: str) -> str {
+    for line in words.lines() {
+        if line.contains("heap out of memory") { return "Node ran out of memory" }
+        if line.starts_with("FATAL ERROR") || line.contains("Error: ") { return "Node stopped: ${line.trim()}" }
+    }
+    match exit {
+        .Signal(number) => "Node was stopped by signal $number"
+        .Code(code) => "Node stopped with exit code $code"
+        .Unknown => "Node stopped"
+    }
+}
+
+/// Finds out why the process ended.
+fn examine(mut h: Host) needs { std.sys.Fs } {
+    if !h.why.is_empty() || h.live.is_empty_linear() { return }
+    let exit = try { h.live[0].wait_within(EXIT_NS)? } catch { std.sys.IoError { .. } => .None }
+    let words = try { std.sys.Fs.read_text(last_words(h))? } catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }
+    h.why = reason(exit ?? .Unknown, words)
+}
+
+pub fn stop(mut h: Host) needs { std.sys.Process, std.sys.Fs } {
     while !h.live.is_empty_linear() {
         try { std.sys.IoChild.abort(h.live.pop_linear()?) } catch { NotFound { .. } => {} }
+        try { std.sys.Fs.remove(last_words(h))? } catch { std.sys.IoError { .. } => {} }
     }
     h.inbox.clear()
     h.loaded = .None
@@ -143,11 +177,13 @@ pub fn stop(mut h: Host) needs { std.sys.Process } {
 }
 
 /// Sends one command. None means the process hung or died; it is stopped, and the next call starts another.
-pub fn ask(mut h: Host, command: Command, timeout_ns: u64) -> Option<Reply> needs { std.sys.Process, std.sys.Clock } {
+pub fn ask(mut h: Host, command: Command, timeout_ns: u64) -> Option<Reply> needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
     if h.worn && command.op == "load" {
         let _closed = ask(mut h, Command { op: "close" }, 30_000_000_000)
         stop(mut h)
     }
+    h.why = ""
+    h.at = .None
     if h.live.is_empty_linear() {
         let started = try {
             h.live.push_linear(start(h)?)
@@ -155,9 +191,12 @@ pub fn ask(mut h: Host, command: Command, timeout_ns: u64) -> Option<Reply> need
         } catch {
             std.sys.IoError { .. } => false,
         }
-        if !started { return .None }
-        h.restarts += 1
+        if !started {
+            h.why = "Node could not be started"
+            return .None
+        }
         if receive(mut h, START_NS) is .None {
+            examine(mut h)
             stop(mut h)
             return .None
         }
@@ -175,6 +214,8 @@ pub fn ask(mut h: Host, command: Command, timeout_ns: u64) -> Option<Reply> need
         .None => true
     }
     if dead {
+        if reply is .Some(r) { h.why = r.crashed.clone() }
+        examine(mut h)
         stop(mut h)
         return .None
     }
@@ -183,7 +224,7 @@ pub fn ask(mut h: Host, command: Command, timeout_ns: u64) -> Option<Reply> need
 }
 
 /// Closes what the tests left open, then ends the process.
-pub fn finish(move h: Host) needs { std.sys.Process, std.sys.Clock } {
+pub fn finish(move h: Host) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
     if !h.live.is_empty_linear() {
         let _reply = ask(mut h, Command { op: "close" }, 30_000_000_000)
     }

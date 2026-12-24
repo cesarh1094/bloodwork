@@ -1,0 +1,5 @@
+{
+  "name": "bloodwork-self-crash",
+  "private": true,
+  "description": "A test that ends the Node process it runs in."
+}

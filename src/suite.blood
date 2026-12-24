@@ -30,7 +30,7 @@ fn pairs(texts: Vec<str>) -> Vec<bloodwork.Failure> {
     [bloodwork.Failure { name: texts[2 * i].clone(), message: texts[2 * i + 1].clone() } for i in 0..texts.len() / 2]
 }
 
-fn work(queue: std.sync.Mutex<Queue>, setup: str, number: u64) needs { std.sys.Process, std.sys.Clock } {
+fn work(queue: std.sync.Mutex<Queue>, setup: str, number: u64) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
     let h = bloodwork.host.Host.new(setup, number)
     loop {
         let path = queue.with { mut q => q.waiting.pop() ?? "" }
