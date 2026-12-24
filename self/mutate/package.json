@@ -1,0 +1,6 @@
+{
+  "name": "bloodwork-self-mutate",
+  "private": true,
+  "description": "Test files with names of their own, and two of them fail.",
+  "jest": { "testMatch": ["**/*.check.ts"] }
+}

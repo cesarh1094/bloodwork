@@ -68,7 +68,7 @@ fn handle(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Clock, std.sys.
     let first = args.get(0) ?? ""
     match first {
         "--help" | "-h" | "help" => std.sys.Stdio.write_out(HELP)?
-        "--version" | "-V" => std.sys.Stdio.write_out("0.3.1\n")?
+        "--version" | "-V" => std.sys.Stdio.write_out("0.3.2\n")?
         "js" => for file in args.slice(1, args.len()) { bloodwork.serving.translated(file)? }
         "plant" => std.sys.Stdio.write_out(std.json.encode(bloodwork.plant.everywhere(bloodwork.targets.read(args.slice(1, args.len()))?)?))?
         _ => {
@@ -80,7 +80,7 @@ fn handle(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Clock, std.sys.
                 if !call.name.is_empty() { fail Problem { message: "--name works without mutate only" } }
                 let report = mutate(options)?
                 std.sys.Stdio.write_out(if call.json { "${std.json.encode(report)}\n" } else { bloodwork.show.mutants(report) })?
-                return if report.undecided > 0 || report.skipped.any({ s => bloodwork.imports.is_test(s.path) }) { 1 } else { 0 }
+                return if report.undecided > 0 || report.skipped.any({ s => s.isTest }) { 1 } else { 0 }
             }
             let report = run(options)?
             std.sys.Stdio.write_out(if call.json { "${std.json.encode(report)}\n" } else { bloodwork.show.tests(report) })?

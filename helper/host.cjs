@@ -4,7 +4,8 @@ const fs = require('node:fs');
 const { join } = require('node:path');
 const { createInterface } = require('node:readline');
 const { Writable } = require('node:stream');
-const watchGlobals = require('./globals.cjs');
+const { added, expect } = require('./expect.cjs');
+const watch = require('./globals.cjs');
 const createLoader = require('./load.cjs');
 const createModules = require('./modules.cjs');
 const guardNetwork = require('./network.cjs');
@@ -87,7 +88,9 @@ globalThis.__cov = (...ids) => {
   }
 };
 let running;
-const world = watchGlobals();
+/** What `fc.configureGlobal` was given. */
+const shared = {};
+const world = watch([globalThis, expect, added, shared]);
 const modules = createModules({
   world,
   root,
@@ -100,6 +103,7 @@ const modules = createModules({
     jest: {},
     'fast-check': createProperties({
       blood: built.blood,
+      shared,
       explore: () => details,
       shrinks: () => details && !running?.failing
     })
@@ -261,6 +265,8 @@ const commands = {
     file = command.file;
     activate(command);
     planted.test = undefined;
+    planted.loading = new Map();
+    planted.byTest = new Map();
     const spot = spots.find((one) => one.file === file);
     const { suite: collected, globals } = suites.createCollector(
       onCi || spot ? () => suites.linesOf(join(root, file)) : undefined
@@ -381,8 +387,6 @@ const commands = {
         }
       }
     }
-    planted.loading = new Map();
-    planted.byTest = new Map();
     return { mutants: [...mutants.values()] };
   },
 

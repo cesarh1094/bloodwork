@@ -25,6 +25,8 @@ struct Found {
     error: str
     /// The parts of it that have no meaning here.
     unused: Vec<str>
+    /// Whether it says which files are tests.
+    chosen: bool
     tests: Vec<str>
     setup: Vec<str>
     aliases: Vec<bloodwork.settings.Alias>
@@ -49,7 +51,10 @@ pub fn open(given: bloodwork.settings.Settings) -> Workshop needs { std.sys.Fs, 
     for file in bloodwork.helper.files() { bloodwork.translate.save("${bloodwork.settings.CACHE}/helper/${file.name}", file.text)? }
     let found = ask()?
     let settings = given.clone()
-    if settings.tests.is_empty() { settings.tests = found.tests.clone() }
+    if settings.tests.is_empty() {
+        if found.chosen && found.tests.is_empty() { fail bloodwork.Problem { message: "${found.from} picks no *.ts test files. To pick them for bloodwork only, set \"tests\" in ${bloodwork.settings.FILE}" } }
+        settings.tests = found.tests.clone()
+    }
     if settings.setup.is_empty() { settings.setup = found.setup.clone() }
     let project = bloodwork.settings.project()?
     let aliases = found.aliases.clone()

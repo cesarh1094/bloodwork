@@ -175,11 +175,10 @@ function readVitest(config, unused) {
   const isIn = matches(included.length ? included : tools.configDefaults.include);
   const isOut = matches([...EXCLUDED, ...excluded]);
   const seen = (path) => (start ? relative(start, path) : path);
+  const chosen = included.length > 0 || excluded.length > 0 || start !== '';
   return {
-    tests:
-      included.length || excluded.length || start
-        ? walk(start, (path) => isIn(seen(path)) && !isOut(seen(path)))
-        : [],
+    chosen,
+    tests: chosen ? walk(start, (path) => isIn(seen(path)) && !isOut(seen(path))) : [],
     setup: list(test.setupFiles).map((path) => (isPath(path) ? inside(path) : path)),
     aliases: [...own.aliases, ...aliases],
     options: Object.fromEntries(
@@ -225,13 +224,14 @@ function readJest(config, unused, folder) {
   const globs = list(config.testMatch).map((glob) => glob.replaceAll('<rootDir>', base));
   const ignored = list(config.testPathIgnorePatterns).map((text) => new RegExp(text.replaceAll('<rootDir>', base)));
   const patterns = list(config.testRegex).map((text) => new RegExp(text));
-  const chosen = globs.length || patterns.length || ignored.length || roots.length || base !== root;
+  const chosen = [globs, patterns, ignored, roots].some((given) => given.length > 0) || base !== root;
   const isIn = matches(globs.length ? globs : ['**/__tests__/**/*.ts', '**/*.{test,spec}.ts']);
   const wanted = (path) => {
     const full = join(root, path);
     return (patterns.length ? patterns.some((one) => one.test(full)) : isIn(full)) && !ignored.some((one) => one.test(full));
   };
   return {
+    chosen,
     tests: chosen ? (roots.length ? roots : [inside(base)]).flatMap((start) => walk(start, wanted)) : [],
     setup: [...list(config.setupFiles), ...list(config.setupFilesAfterEnv)].map(place),
     aliases,
@@ -268,7 +268,7 @@ function find() {
     : own && { from: 'package.json', read: readJest, config: own };
 }
 
-const EMPTY = { from: '', error: '', unused: [], tests: [], setup: [], aliases: [], options: '{}' };
+const EMPTY = { from: '', error: '', unused: [], chosen: false, tests: [], setup: [], aliases: [], options: '{}' };
 
 async function answer() {
   const found = find();

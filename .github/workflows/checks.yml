@@ -57,6 +57,20 @@ jobs:
         run: |
           (cd self/vitest && CI= bloodwork)
           (cd self/jest && bloodwork)
+      - name: A test file leaves nothing for the next one in its process
+        run: |
+          (cd self && bloodwork --workers 1) | tee "$RUNNER_TEMP/one.txt"
+          (cd self/vitest && CI= bloodwork --workers 1) | tee -a "$RUNNER_TEMP/one.txt"
+          grep FLAKY "$RUNNER_TEMP/one.txt" && exit 1 || true
+      - name: Test files with names of their own, and two that fail
+        run: |
+          (cd self/jest && bloodwork mutate) | grep "2 of 2 bugs"
+          cd self/mutate
+          bloodwork mutate --workers 1 > "$RUNNER_TEMP/broken.txt" && exit 1 || [ $? = 1 ]
+          grep "5 of 7 bugs. 1 missed, 1 not covered" "$RUNNER_TEMP/broken.txt"
+      - name: A config that picks no test file
+        working-directory: self/none
+        run: bloodwork && exit 1 || [ $? = 2 ]
       - name: A forgotten .only fails on CI
         working-directory: self/vitest
         run: |

@@ -1,5 +1,6 @@
 {
   "tests": ["src"],
-  "setup": ["src/setup.ts"],
+  "setup": ["src/setup.ts", "lib/kept.ts"],
+  "keepLoaded": ["lib/kept.ts"],
   "replace": { "payments": "lib/payments.ts" }
 }

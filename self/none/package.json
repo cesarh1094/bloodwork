@@ -1,0 +1,6 @@
+{
+  "name": "bloodwork-self-none",
+  "private": true,
+  "description": "A project whose config picks no test file.",
+  "jest": { "testMatch": ["**/*.check.ts"] }
+}

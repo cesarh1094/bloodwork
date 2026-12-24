@@ -530,6 +530,7 @@ module.exports = {
       }
     }
   ),
+  added,
   finishTally,
   same,
   parts: {

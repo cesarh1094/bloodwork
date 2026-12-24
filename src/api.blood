@@ -62,6 +62,8 @@ pub struct Mutant {
 @derive(std.Json)
 pub struct Skipped {
     pub path: str
+    /// A test file that fails without a bug, and not a source that could not be read.
+    pub isTest: bool
     pub why: str
 }
 

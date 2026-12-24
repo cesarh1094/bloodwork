@@ -1,42 +1,49 @@
-/** Puts globals back between test files. What a package sets while it loads stays, because the package stays loaded. */
-module.exports = function watchGlobals() {
-  const all = () =>
+/**
+ * Puts the properties of these objects back between test files.
+ * What a package sets while it loads stays, because the package stays loaded.
+ */
+module.exports = function watch(objects) {
+  const all = (object) =>
     new Map(
-      Reflect.ownKeys(globalThis).map((key) => [
+      Reflect.ownKeys(object).map((key) => [
         key,
-        Object.getOwnPropertyDescriptor(globalThis, key)
+        Object.getOwnPropertyDescriptor(object, key)
       ])
     );
   const isSame = (a, b) => a?.value === b?.value && a?.get === b?.get;
-  const kept = all();
+  const kept = new Map(objects.map((object) => [object, all(object)]));
   return {
-    /** Runs `load`, and keeps the globals it makes. */
+    /** Runs `load`, and keeps the properties it makes. */
     keep(load) {
-      const before = all();
+      const before = new Map(objects.map((object) => [object, all(object)]));
       try {
         return load();
       } finally {
-        for (const [key, now] of all()) {
-          if (!isSame(now, before.get(key))) {
-            kept.set(key, now);
+        for (const object of objects) {
+          for (const [key, now] of all(object)) {
+            if (!isSame(now, before.get(object).get(key))) {
+              kept.get(object).set(key, now);
+            }
           }
         }
       }
     },
     reset() {
-      for (const [key, now] of all()) {
-        const before = kept.get(key);
-        if (!isSame(now, before) && now.configurable) {
-          if (before) {
-            Object.defineProperty(globalThis, key, before);
-          } else {
-            delete globalThis[key];
+      for (const [object, wanted] of kept) {
+        for (const [key, now] of all(object)) {
+          const before = wanted.get(key);
+          if (!isSame(now, before) && now.configurable) {
+            if (before) {
+              Object.defineProperty(object, key, before);
+            } else {
+              delete object[key];
+            }
           }
         }
-      }
-      for (const [key, before] of kept) {
-        if (!Object.hasOwn(globalThis, key)) {
-          Object.defineProperty(globalThis, key, before);
+        for (const [key, before] of wanted) {
+          if (!Object.hasOwn(object, key)) {
+            Object.defineProperty(object, key, before);
+          }
         }
       }
     }

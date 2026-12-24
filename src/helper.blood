@@ -399,11 +399,10 @@ function readVitest(config, unused) {
   const isIn = matches(included.length ? included : tools.configDefaults.include);
   const isOut = matches([...EXCLUDED, ...excluded]);
   const seen = (path) => (start ? relative(start, path) : path);
+  const chosen = included.length > 0 || excluded.length > 0 || start !== '';
   return {
-    tests:
-      included.length || excluded.length || start
-        ? walk(start, (path) => isIn(seen(path)) && !isOut(seen(path)))
-        : [],
+    chosen,
+    tests: chosen ? walk(start, (path) => isIn(seen(path)) && !isOut(seen(path))) : [],
     setup: list(test.setupFiles).map((path) => (isPath(path) ? inside(path) : path)),
     aliases: [...own.aliases, ...aliases],
     options: Object.fromEntries(
@@ -449,13 +448,14 @@ function readJest(config, unused, folder) {
   const globs = list(config.testMatch).map((glob) => glob.replaceAll('<rootDir>', base));
   const ignored = list(config.testPathIgnorePatterns).map((text) => new RegExp(text.replaceAll('<rootDir>', base)));
   const patterns = list(config.testRegex).map((text) => new RegExp(text));
-  const chosen = globs.length || patterns.length || ignored.length || roots.length || base !== root;
+  const chosen = [globs, patterns, ignored, roots].some((given) => given.length > 0) || base !== root;
   const isIn = matches(globs.length ? globs : ['**/__tests__/**/*.ts', '**/*.{test,spec}.ts']);
   const wanted = (path) => {
     const full = join(root, path);
     return (patterns.length ? patterns.some((one) => one.test(full)) : isIn(full)) && !ignored.some((one) => one.test(full));
   };
   return {
+    chosen,
     tests: chosen ? (roots.length ? roots : [inside(base)]).flatMap((start) => walk(start, wanted)) : [],
     setup: [...list(config.setupFiles), ...list(config.setupFilesAfterEnv)].map(place),
     aliases,
@@ -492,7 +492,7 @@ function find() {
     : own && { from: 'package.json', read: readJest, config: own };
 }
 
-const EMPTY = { from: '', error: '', unused: [], tests: [], setup: [], aliases: [], options: '{}' };
+const EMPTY = { from: '', error: '', unused: [], chosen: false, tests: [], setup: [], aliases: [], options: '{}' };
 
 async function answer() {
   const found = find();
@@ -1116,6 +1116,7 @@ module.exports = {
       }
     }
   ),
+  added,
   finishTally,
   same,
   parts: {
@@ -1323,45 +1324,52 @@ async function prepare(work, { fixtures, block, context, made, cleanups, lateCle
 
 module.exports = { Fixtures, asked, prepare };
 "#### },
-        File { name: "globals.cjs", text: r####"/** Puts globals back between test files. What a package sets while it loads stays, because the package stays loaded. */
-module.exports = function watchGlobals() {
-  const all = () =>
+        File { name: "globals.cjs", text: r####"/**
+ * Puts the properties of these objects back between test files.
+ * What a package sets while it loads stays, because the package stays loaded.
+ */
+module.exports = function watch(objects) {
+  const all = (object) =>
     new Map(
-      Reflect.ownKeys(globalThis).map((key) => [
+      Reflect.ownKeys(object).map((key) => [
         key,
-        Object.getOwnPropertyDescriptor(globalThis, key)
+        Object.getOwnPropertyDescriptor(object, key)
       ])
     );
   const isSame = (a, b) => a?.value === b?.value && a?.get === b?.get;
-  const kept = all();
+  const kept = new Map(objects.map((object) => [object, all(object)]));
   return {
-    /** Runs `load`, and keeps the globals it makes. */
+    /** Runs `load`, and keeps the properties it makes. */
     keep(load) {
-      const before = all();
+      const before = new Map(objects.map((object) => [object, all(object)]));
       try {
         return load();
       } finally {
-        for (const [key, now] of all()) {
-          if (!isSame(now, before.get(key))) {
-            kept.set(key, now);
+        for (const object of objects) {
+          for (const [key, now] of all(object)) {
+            if (!isSame(now, before.get(object).get(key))) {
+              kept.get(object).set(key, now);
+            }
           }
         }
       }
     },
     reset() {
-      for (const [key, now] of all()) {
-        const before = kept.get(key);
-        if (!isSame(now, before) && now.configurable) {
-          if (before) {
-            Object.defineProperty(globalThis, key, before);
-          } else {
-            delete globalThis[key];
+      for (const [object, wanted] of kept) {
+        for (const [key, now] of all(object)) {
+          const before = wanted.get(key);
+          if (!isSame(now, before) && now.configurable) {
+            if (before) {
+              Object.defineProperty(object, key, before);
+            } else {
+              delete object[key];
+            }
           }
         }
-      }
-      for (const [key, before] of kept) {
-        if (!Object.hasOwn(globalThis, key)) {
-          Object.defineProperty(globalThis, key, before);
+        for (const [key, before] of wanted) {
+          if (!Object.hasOwn(object, key)) {
+            Object.defineProperty(object, key, before);
+          }
         }
       }
     }
@@ -1447,7 +1455,8 @@ const fs = require('node:fs');
 const { join } = require('node:path');
 const { createInterface } = require('node:readline');
 const { Writable } = require('node:stream');
-const watchGlobals = require('./globals.cjs');
+const { added, expect } = require('./expect.cjs');
+const watch = require('./globals.cjs');
 const createLoader = require('./load.cjs');
 const createModules = require('./modules.cjs');
 const guardNetwork = require('./network.cjs');
@@ -1530,7 +1539,9 @@ globalThis.__cov = (...ids) => {
   }
 };
 let running;
-const world = watchGlobals();
+/** What `fc.configureGlobal` was given. */
+const shared = {};
+const world = watch([globalThis, expect, added, shared]);
 const modules = createModules({
   world,
   root,
@@ -1543,6 +1554,7 @@ const modules = createModules({
     jest: {},
     'fast-check': createProperties({
       blood: built.blood,
+      shared,
       explore: () => details,
       shrinks: () => details && !running?.failing
     })
@@ -1704,6 +1716,8 @@ const commands = {
     file = command.file;
     activate(command);
     planted.test = undefined;
+    planted.loading = new Map();
+    planted.byTest = new Map();
     const spot = spots.find((one) => one.file === file);
     const { suite: collected, globals } = suites.createCollector(
       onCi || spot ? () => suites.linesOf(join(root, file)) : undefined
@@ -1824,8 +1838,6 @@ const commands = {
         }
       }
     }
-    planted.loading = new Map();
-    planted.byTest = new Map();
     return { mutants: [...mutants.values()] };
   },
 
@@ -2961,9 +2973,8 @@ const generators = {
 };
 
 /** Stands in for `fast-check`. Blood makes the cases and shrinks the failures. */
-module.exports = function createProperties({ blood, shrinks, explore }) {
+module.exports = function createProperties({ blood, shared, shrinks, explore }) {
   const made = new Map();
-  let shared = {};
 
   const ask = (verb, request) => {
     const { status, stdout, stderr } = spawnSync(blood, [`bloodwork:${verb}`], {
@@ -3061,6 +3072,12 @@ module.exports = function createProperties({ blood, shrinks, explore }) {
     );
   };
 
+  const forgetShared = () => {
+    for (const name of Object.keys(shared)) {
+      delete shared[name];
+    }
+  };
+
   const assert = (tested, parameters) => {
     const steps = search(tested, parameters);
     if (tested.isAsync) {
@@ -3096,12 +3113,11 @@ module.exports = function createProperties({ blood, shrinks, explore }) {
     },
     sample,
     configureGlobal: (parameters) => {
-      shared = parameters;
+      forgetShared();
+      Object.assign(shared, parameters);
     },
-    readConfigureGlobal: () => shared,
-    resetConfigureGlobal: () => {
-      shared = {};
-    },
+    readConfigureGlobal: () => ({ ...shared }),
+    resetConfigureGlobal: forgetShared,
     property,
     asyncProperty: (...args) => ({ ...property(...args), isAsync: true }),
     assert

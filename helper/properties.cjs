@@ -179,9 +179,8 @@ const generators = {
 };
 
 /** Stands in for `fast-check`. Blood makes the cases and shrinks the failures. */
-module.exports = function createProperties({ blood, shrinks, explore }) {
+module.exports = function createProperties({ blood, shared, shrinks, explore }) {
   const made = new Map();
-  let shared = {};
 
   const ask = (verb, request) => {
     const { status, stdout, stderr } = spawnSync(blood, [`bloodwork:${verb}`], {
@@ -279,6 +278,12 @@ module.exports = function createProperties({ blood, shrinks, explore }) {
     );
   };
 
+  const forgetShared = () => {
+    for (const name of Object.keys(shared)) {
+      delete shared[name];
+    }
+  };
+
   const assert = (tested, parameters) => {
     const steps = search(tested, parameters);
     if (tested.isAsync) {
@@ -314,12 +319,11 @@ module.exports = function createProperties({ blood, shrinks, explore }) {
     },
     sample,
     configureGlobal: (parameters) => {
-      shared = parameters;
+      forgetShared();
+      Object.assign(shared, parameters);
     },
-    readConfigureGlobal: () => shared,
-    resetConfigureGlobal: () => {
-      shared = {};
-    },
+    readConfigureGlobal: () => ({ ...shared }),
+    resetConfigureGlobal: forgetShared,
     property,
     asyncProperty: (...args) => ({ ...property(...args), isAsync: true }),
     assert

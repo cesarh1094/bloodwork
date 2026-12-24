@@ -165,7 +165,7 @@ fn report(s: bloodwork.plan.State, garden: bloodwork.plant.Garden, ms: u64) -> b
     let mutants = [verdict(s, lines, covered, i, garden.mutants[i]) for i in 0..garden.mutants.len()]
     let caught = count(mutants, [.Caught, .TimedOut])
     let skipped = garden.skipped.clone()
-    for f in s.files { if !f.broken.is_empty() { skipped.push(bloodwork.Skipped { path: f.path.clone(), why: f.broken.clone() }) } }
+    for f in s.files { if !f.broken.is_empty() { skipped.push(bloodwork.Skipped { path: f.path.clone(), isTest: true, why: f.broken.clone() }) } }
     bloodwork.MutationReport {
         score: if mutants.is_empty() { 0 } else { 100 * caught / mutants.len() }
         caught
@@ -178,10 +178,13 @@ fn report(s: bloodwork.plan.State, garden: bloodwork.plant.Garden, ms: u64) -> b
     }
 }
 
+/// The project may pick tests by other names than ours.
+fn is_test(tests: Set<str>, path: str) -> bool { tests.contains(path) || bloodwork.imports.is_test(path) }
+
 /// Everything the tests import that is no test itself.
-fn reached_sources(w: bloodwork.workshop.Workshop, reached: Vec<str>) -> Vec<bloodwork.targets.Target> {
+fn reached_sources(w: bloodwork.workshop.Workshop, reached: Vec<str>, tests: Set<str>) -> Vec<bloodwork.targets.Target> {
     let setup = [std.path.normalize(p) for p in w.settings.setup]
-    let files = [f.clone() for f in reached if bloodwork.imports.is_source(f) && !bloodwork.imports.is_test(f) && !f.starts_with("..") && !setup.contains(f)]
+    let files = [f.clone() for f in reached if bloodwork.imports.is_source(f) && !is_test(tests, f) && !f.starts_with("..") && !setup.contains(f)]
     files.sort_by_key({ f => f.clone() })
     [bloodwork.targets.Target { file: f.clone(), names: [], asked: false } for f in files]
 }
@@ -230,7 +233,9 @@ pub fn all(o: bloodwork.Options) -> bloodwork.MutationReport needs { std.sys.Pro
     let tests = bloodwork.imports.tests(w.settings.tests, [])?
     let reached = w.stock(tests)?
     let wanted = if o.only.is_empty() { o.settings.mutate.clone() } else { o.only.clone() }
-    let targets = if wanted.is_empty() { reached_sources(w, reached) } else { bloodwork.targets.read(wanted)? }
+    let known_tests: Set<str> = Set.new()
+    for t in tests { let _new = known_tests.insert(t.clone()) }
+    let targets = if wanted.is_empty() { reached_sources(w, reached, known_tests) } else { [t.clone() for t in bloodwork.targets.read(wanted)? if t.asked || !is_test(known_tests, t.file)] }
     let garden = bloodwork.plant.everywhere(targets)?
     let planted = lay_out(w, garden, started)?
     defer { try { std.sys.Fs.remove_tree(planted)? } catch { std.sys.IoError { .. } => {} } }

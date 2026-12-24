@@ -212,7 +212,7 @@ pub fn everywhere(targets: Vec<bloodwork.targets.Target>) -> Garden needs { std.
             bloodwork.tokens.Refused { at, want } => {
                 let why = bloodwork.translate.where_it_stopped(target.file, source, bloodwork.tokens.Refused { at, want })
                 if target.asked { fail bloodwork.Problem { message: why } }
-                garden.skipped.push(bloodwork.Skipped { path: target.file.clone(), why })
+                garden.skipped.push(bloodwork.Skipped { path: target.file.clone(), isTest: false, why })
                 continue
             }
             _ => ?
