@@ -118,3 +118,19 @@ test "every run ends with the right verdict on every bug" (seed: u64) {
         check_verdicts(w, s)
     }
 }
+
+test "a bug is tried first where its tests are fastest" {
+    let s = State.new(["slow", "fast"], 1, false)
+    for _file in 0..2u64 {
+        let place: Option<u64> = .None
+        let .First(file) = s.next(mut place) else { assert false; return }
+        let run = bloodwork.results.FirstRun.new("")
+        run.found([bloodwork.host.Listed { name: "it", on: true }])
+        run.ended(bloodwork.host.Ended { index: 0, how: .Passed, us: if file == 0 { 5000 } else { 10 }, message: "" })
+        run.covers = .Some([bloodwork.host.Cover { id: 0, hits: 1, loading: false, hooked: false, tests: [0] }])
+        s.ran(file, run)
+    }
+    let in_slow: Option<u64> = .Some(0)
+    let .Try { file, .. } = s.next(mut in_slow) else { assert false; return }
+    assert file == 1
+}

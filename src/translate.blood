@@ -23,22 +23,3 @@ pub fn save(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError }
     std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
     std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
 }
-
-fn one(queue: std.sync.Mutex<Vec<str>>, folder: str, interop: bool) needs { std.sys.Fs } {
-    loop {
-        let path = queue.with { mut q => q.pop() ?? "" }
-        if path.is_empty() { break }
-        try { save("$folder/$path.js", file(path, std.sys.Fs.read_text(path)?, interop))? } catch { _ => {} }
-    }
-}
-
-/// Translates files side by side. A file that cannot be written is translated again when a test asks for it.
-pub fn all(paths: Vec<str>, folder: str, interop: bool, workers: u64) needs { std.sys.Fs, std.tasks.Tasks } {
-    let queue = std.sync.Mutex.new([p.clone() for p in paths if bloodwork.imports.is_source(p) && !p.starts_with("..")])
-    scope {
-        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _i in 0..workers { tasks.push_linear(fork { one(queue, folder, interop) }) }
-        Vec.drain_with(move tasks) { move task => std.tasks.Task.join_ok(move task) }
-    }
-    let _empty = std.sync.Mutex.into_inner(move queue)
-}

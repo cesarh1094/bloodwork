@@ -92,6 +92,8 @@ jobs:
         run: |
           bloodwork mutate --workers 1 > "$RUNNER_TEMP/leftovers.txt" || [ $? = 1 ]
           grep -E "Object.hasOwn\(value, name\) +-> +true" "$RUNNER_TEMP/leftovers.txt"
+      - name: What it keeps between runs never hides a change
+        run: checks/same-after-changes.sh
       - name: A config that picks no test file
         working-directory: self/none
         run: bloodwork && exit 1 || [ $? = 2 ]

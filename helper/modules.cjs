@@ -371,14 +371,15 @@ module.exports = function createModules({
     require.cache = Module._cache;
     require.main = process.mainModule;
     require.extensions = Module._extensions;
-    const later = compile(path).call(
+    const { run, saysJest } = compile(path);
+    const later = run.call(
       module.exports,
       module.exports,
       require,
       module,
       path,
       dirname(path),
-      jestFor(module)
+      saysJest ? jestFor(module) : undefined
     );
     if (later && path === entry?.path) {
       entry.later = later;

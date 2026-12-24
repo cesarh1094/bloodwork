@@ -130,7 +130,7 @@ for m in report.mutants { if m.verdict is .Missed { std.sys.Stdio.eprintln("${m.
 
 ## How it works
 
-1. Blood reads the TypeScript, removes the types and writes JavaScript. No line moves.
+1. Blood reads the TypeScript, removes the types and writes JavaScript. No line moves. It keeps the result in one file, and the next run translates only what changed.
 2. For `mutate`, it plants every bug at once. Each stays off until its number is called, so code loads once and not once per bug.
 3. The first run of each test file shows which tests reach which bug. Only those run again.
 4. A catch counts when a test fails twice with the bug and passes without it.
@@ -169,6 +169,7 @@ node same-vitest.cjs ../self/vitest     # every test, against Vitest
 npx vitest run --root .                 # matchers and fake timers, against Vitest
 node same-bugs.cjs ../example/src/cart.ts        # planted bugs, against Stryker
 node same-javascript.cjs ../example/src/cart.ts  # JavaScript, against TypeScript
+./same-after-changes.sh                 # an edit is never missed between two runs
 ```
 
 GitHub runs all of this on every push, on macOS and Linux.

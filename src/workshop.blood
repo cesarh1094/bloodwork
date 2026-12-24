@@ -63,7 +63,7 @@ pub fn open(given: bloodwork.settings.Settings) -> Workshop needs { std.sys.Fs, 
     let spare = found.processors
     Workshop {
         root: bloodwork.settings.CACHE
-        links: bloodwork.imports.Links.new(project.aliases)
+        links: bloodwork.imports.Links { known: Map.new() }
         project
         workers: if settings.workers > 0 { settings.workers } else { std.num.clamp(if spare > 3 { spare - 2 } else { spare }, 1, MOST_WORKERS) }
         settings
@@ -73,19 +73,18 @@ pub fn open(given: bloodwork.settings.Settings) -> Workshop needs { std.sys.Fs, 
 }
 
 /// Writes the helper and the JavaScript for these tests and all they import. Gives back what they reach.
-pub fn Workshop.stock(mut w: Workshop, tests: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+pub fn Workshop.stock(mut w: Workshop, tests: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
     let starts = tests.clone()
     for path in w.settings.setup { if bloodwork.imports.is_source(path) { starts.push(std.path.normalize(path)) } }
     for path in w.settings.replace.values() { if bloodwork.imports.is_source(path) { starts.push(std.path.normalize(path)) } }
-    let reached = w.links.reached(starts)
-    bloodwork.translate.all(reached, "${w.root}/js", w.project.interop, w.workers)
-    reached
+    w.links = bloodwork.pack.fill(starts, w.project.aliases, w.project.interop, w.workers)?
+    w.links.reached(starts)
 }
 
 /// Leaves a note with the settings for the Node processes, and says where it is.
 pub fn Workshop.note(w: Workshop, planted: str, changed: Vec<str>, details: bool, name: str, spots: Vec<bloodwork.pick.Spot>) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let text = std.json.encode(bloodwork.host.Setup {
-        js: "${w.root}/js"
+        pack: bloodwork.pack.FILE
         planted: planted.clone()
         changed: changed.clone()
         blood: std.sys.Process.self_path()?

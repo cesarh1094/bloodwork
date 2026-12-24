@@ -1,30 +1,44 @@
 const { spawnSync } = require('node:child_process');
-const { createHash } = require('node:crypto');
 const fs = require('node:fs');
-const { dirname, join, relative } = require('node:path');
+const { join, relative } = require('node:path');
 const vm = require('node:vm');
 
 const WRAPPER = 'exports, require, module, __filename, __dirname, jest';
 
-const read = (file) => {
+/** Opens the file Blood put all JavaScript in. `find` gives what it has for a TypeScript file that did not change since. */
+function openPack(path) {
+  let file;
   try {
-    return fs.readFileSync(file);
+    file = fs.openSync(path);
   } catch {
-    return undefined;
+    return { find: () => undefined };
   }
-};
-const write = (file, bytes) => {
-  const temporary = `${file}.${process.pid}`;
-  fs.mkdirSync(dirname(file), { recursive: true });
-  fs.writeFileSync(temporary, bytes);
-  fs.renameSync(temporary, file);
-};
-const age = (file) => fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs;
+  const read = (at, size) => {
+    const bytes = Buffer.allocUnsafe(size);
+    for (let got = 0, more = 1; got < size && more; got += more) {
+      more = fs.readSync(file, bytes, got, size - got, at + got);
+    }
+    return bytes.toString();
+  };
+  const [size] = read(0, Math.min(20, fs.fstatSync(file).size)).split('\n');
+  const start = size.length + 1 + Number(size);
+  const { files } = JSON.parse(read(size.length + 1, Number(size)));
+  const known = new Map(files.map((one) => [one.path, one]));
+  return {
+    find(name, path) {
+      const one = known.get(name);
+      const now = one && fs.statSync(path, { bigint: true, throwIfNoEntry: false });
+      return now && one.stamp === `${now.mtimeNs} ${now.ctimeNs} ${now.size}` ? one : undefined;
+    },
+    text: ({ at, size }) => read(start + at, size)
+  };
+}
 
-/** Reads the JavaScript Blood wrote for a TypeScript file, and keeps V8's compiled copy next to it. */
-module.exports = function createLoader({ root, js, planted, changed, blood }) {
+/** Turns a TypeScript file into the function that runs it. */
+module.exports = function createLoader({ root, pack, planted, changed, blood }) {
   const withBugs = new Set(changed);
   const compiled = new Map();
+  const packed = openPack(pack);
 
   const translate = (path) => {
     const { status, stdout, stderr } = spawnSync(blood, ['bloodwork:js', path], {
@@ -36,28 +50,29 @@ module.exports = function createLoader({ root, js, planted, changed, blood }) {
     }
     return JSON.parse(stdout);
   };
-
-  return function compile(path) {
-    if (!compiled.has(path)) {
-      const name = relative(root, path);
-      const file = join(root, withBugs.has(name) ? planted : js, `${name}.js`);
-      const fresh = withBugs.has(name) || age(file) >= age(path);
-      const code = fresh ? fs.readFileSync(file, 'utf8') : translate(path);
-      const key = createHash('sha1')
-        .update(`${process.version} block ${path} ${code}`)
-        .digest();
-      const stored = fresh ? read(`${file}.bin`) : undefined;
-      const known = stored?.subarray(0, key.length).equals(key);
-      // The inner block lets a file declare its own `__dirname` or `require`.
-      const script = new vm.Script(`(function (${WRAPPER}) {"use strict";{${code}\n}})`, {
-        filename: path,
-        cachedData: known ? stored.subarray(key.length) : undefined
-      });
-      if (fresh && (!known || script.cachedDataRejected)) {
-        write(`${file}.bin`, Buffer.concat([key, script.createCachedData()]));
-      }
-      compiled.set(path, script);
+  const codeOf = (path) => {
+    const name = relative(root, path);
+    if (withBugs.has(name)) {
+      return fs.readFileSync(join(root, planted, `${name}.js`), 'utf8');
     }
-    return compiled.get(path).runInThisContext();
+    const found = packed.find(name, path);
+    return found ? packed.text(found) : translate(path);
+  };
+
+  return {
+    compile(path) {
+      if (!compiled.has(path)) {
+        // The inner block lets a file declare its own `__dirname` or `require`.
+        const code = codeOf(path);
+        const script = new vm.Script(`(function (${WRAPPER}) {"use strict";{${code}\n}})`, {
+          filename: path
+        });
+        compiled.set(path, { script, saysJest: code.includes('jest') });
+      }
+      const { script, saysJest } = compiled.get(path);
+      return { run: script.runInThisContext(), saysJest };
+    },
+    /** Whether its text may ask for a test environment. */
+    asks: (name) => packed.find(name, join(root, name))?.asks ?? true
   };
 };

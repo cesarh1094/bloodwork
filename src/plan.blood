@@ -51,6 +51,8 @@ pub struct State {
     priv busy: u64
     priv running: Map<u64, u64>
     priv found: Map<u64, Found>
+    /// The least time any file's tests need for a bug.
+    priv least: Map<u64, u64>
     priv bugs: u64
     priv keep: bool
 }
@@ -63,6 +65,7 @@ pub fn State.new(paths: Vec<str>, bugs: u64, keep: bool) -> State {
         busy: 0
         running: Map.new()
         found: Map.new()
+        least: Map.new()
         bugs
         keep
     }
@@ -107,12 +110,18 @@ fn prune(mut s: State, file: u64) {
     s.files[file].jobs = move kept
 }
 
-fn take(mut s: State, file: u64, shared: bool) -> Option<Task> {
+/// Which bugs a worker may take: those no other file tries faster, then those nobody tries now, then any.
+@derive(Copy, Eq)
+enum Pick { Fastest, Free, Shared }
+
+fn take(mut s: State, file: u64, pick: Pick) -> Option<Task> {
     prune(mut s, file)
     let chosen: Option<u64> = .None
     for i in 0..s.files[file].jobs.len() {
         let job = s.files[file].jobs[i]
-        if shared || !job.covers.any({ c => is_running(s, s.files[file].covers[c].id) }) {
+        let ids = [s.files[file].covers[c].id for c in job.covers]
+        if pick == .Fastest && ids.len() == 1 && job.us > (s.least.get(ids[0]) ?? job.us) { continue }
+        if pick == .Shared || !ids.any({ id => is_running(s, id) }) {
             chosen = .Some(i)
             break
         }
@@ -148,10 +157,10 @@ pub fn State.next(mut s: State, mut current: Option<u64>) -> Task {
     if current is .Some(file) {
         if s.files[file].opened || s.files[file].workers == 1 {
             s.files[file].opened = true
-            if take(mut s, file, false) is .Some(task) { return task }
+            if take(mut s, file, .Fastest) is .Some(task) { return task }
         }
     }
-    for shared in [false, true] {
+    for pick in [Pick.Fastest, Pick.Free, Pick.Shared] {
         let order: Vec<(u64, u64)> = []
         for i in 0..s.files.len() {
             let f = s.files[i]
@@ -168,7 +177,7 @@ pub fn State.next(mut s: State, mut current: Option<u64>) -> Task {
         }
         order.sort_by_key({ o => o.0 })
         for o in order {
-            if take(mut s, o.1, shared) is .Some(task) {
+            if take(mut s, o.1, pick) is .Some(task) {
                 join(mut s, o.1, current)
                 current = .Some(o.1)
                 return task
@@ -201,6 +210,10 @@ pub fn State.ran(mut s: State, file: u64, run: bloodwork.results.FirstRun) {
     } else if run.covers is .Some(covers) {
         s.files[file].covers = covers.clone()
         s.files[file].schedule(run.tests, s.keep)
+        for job in s.files[file].jobs {
+            let id = s.files[file].covers[job.covers[0]].id
+            if job.covers.len() == 1 && job.us < (s.least.get(id) ?? std.u64.MAX) { s.least.insert(id, job.us) }
+        }
     } else {
         s.files[file].silent = true
         s.files[file].broken = SILENT

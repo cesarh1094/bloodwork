@@ -1,0 +1,146 @@
+/// The JavaScript of all files in one file. Opening thousands of small files is slow, most of all where a virus scanner looks at each.
+namespace bloodwork.pack
+
+pub const FILE: str = "${bloodwork.settings.CACHE}/js.pack"
+
+@derive(std.Json)
+struct Entry {
+    path: str
+    /// Tells whether the TypeScript is still the one this was made from.
+    stamp: str
+    /// What it may import, as written.
+    names: Vec<str>
+    /// Its text may ask for a test environment.
+    asks: bool
+    at: u64
+    size: u64
+}
+
+/// The file starts with the length of this as JSON, then has the JSON, then the JavaScript.
+@derive(std.Json)
+struct Head {
+    /// Another bloodwork, or other settings, may translate in another way.
+    made: str
+    /// How long the JavaScript is.
+    size: u64
+    files: Vec<Entry>
+}
+
+struct Pack {
+    files: Map<str, Entry>
+    bytes: std.bytes.Bytes
+    /// Where the JavaScript starts.
+    start: u64
+}
+
+struct Seen {
+    path: str
+    next: Vec<str>
+    entry: Option<Entry>
+    /// Nothing when the pack has it already.
+    js: Option<str>
+}
+
+fn stamp(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        let s = std.sys.Fs.stat(path)?
+        .Some("${s.modified.ns} ${s.changed.ns} ${s.len}")
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+fn read(made: str) -> Pack needs { std.sys.Fs } {
+    let bytes = std.bytes.Bytes.new()
+    let files: Map<str, Entry> = Map.new()
+    let start: u64 = 0
+    try {
+        std.sys.Fs.read_into(FILE, mut bytes)?
+        let line = std.bytes.find_byte(bytes.view_of(), 0, bytes.len(), '\n')
+        start = std.num.min(line + 1 + std.num.parse_u64(std.bytes.to_str(bytes.view_of()[0..line])?)?, bytes.len())
+        let head = std.json.decode_bytes<Head>(bytes.view_of()[std.num.min(line + 1, start)..start])?
+        if head.made == made && start + head.size == bytes.len() { for e in head.files { files.insert(e.path.clone(), e.clone()) } }
+    } catch {
+        _ => {}
+    }
+    Pack { files, bytes, start }
+}
+
+fn look(path: str, old: Pack, aliases: Vec<bloodwork.settings.Alias>, interop: bool) -> Seen needs { std.sys.Fs } {
+    let seen = Seen { path: path.clone(), next: [], entry: .None, js: .None }
+    if !bloodwork.imports.is_source(path) { return seen }
+    let .Some(now) = stamp(path) else { return seen }
+    if old.files.get_view(path) is .Some(e) { if e.stamp == now { seen.entry = .Some(e.to_owned()) } }
+    if seen.entry is .None {
+        let source = std.sys.Fs.read_text(path) ?? return seen
+        let js = bloodwork.translate.file(path, source, interop)
+        seen.entry = .Some(Entry { path: path.clone(), stamp: now, names: bloodwork.imports.quoted(aliases, source), asks: source.contains("-environment"), at: 0, size: js.len() })
+        seen.js = .Some(js)
+    }
+    if seen.entry is .Some(e) {
+        for name in e.names { if bloodwork.imports.resolve(aliases, path, name) is .Some(found) { seen.next.push(found) } }
+    }
+    seen
+}
+
+fn work(queue: std.sync.Mutex<Vec<str>>, done: std.sync.Mutex<Vec<Seen>>, old: Pack, aliases: Vec<bloodwork.settings.Alias>, interop: bool) needs { std.sys.Fs } {
+    loop {
+        let path = queue.with { mut q => q.pop() ?? "" }
+        if path.is_empty() { break }
+        let seen = look(path, old, aliases, interop)
+        done.with { mut d => d.push(seen.clone()) }
+    }
+}
+
+fn write(made: str, old: Pack, fresh: Vec<Seen>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let head = Head { made: made.clone(), size: 0, files: [] }
+    let body = std.bytes.Bytes.with_capacity(old.bytes.len())
+    let again: Set<str> = Set.new()
+    for s in fresh {
+        let .Some(e) = s.entry else { continue }
+        let _new = again.insert(s.path.clone())
+        head.files.push(Entry { at: body.len(), ..e.clone() })
+        body.push_str(s.js ?? "")
+    }
+    for path in old.files.keys() {
+        let .Some(e) = old.files.get_view(path) else { continue }
+        if again.contains(path) || stamp(path) is .None { continue }
+        head.files.push(Entry { at: body.len(), ..e.to_owned() })
+        body.push_bytes(old.bytes.view_of()[old.start + e.at..old.start + e.at + e.size])
+    }
+    head.size = body.len()
+    let text = std.json.encode(head)
+    let out = std.bytes.Bytes.with_capacity(text.len() + body.len() + 20)
+    out.push_str("${text.len()}\n$text")
+    out.push_bytes(body.view_of())
+    std.sys.Fs.make_dir_all(bloodwork.settings.CACHE)?
+    std.sys.Fs.write_atomic(FILE, out.view_of())?
+}
+
+/// Translates these files and all they import, side by side, and only what changed. Gives back what each one imports.
+pub fn fill(starts: Vec<str>, aliases: Vec<bloodwork.settings.Alias>, interop: bool, workers: u64) -> bloodwork.imports.Links needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+    let made = "${stamp(std.sys.Process.self_path()?) ?? ""} $interop ${std.json.encode(aliases)}"
+    let old = read(made)
+    let links = bloodwork.imports.Links { known: Map.new() }
+    let fresh: Vec<Seen> = []
+    let asked: Set<str> = Set.new()
+    let todo = [s.clone() for s in starts if asked.insert(s.clone())]
+    while !todo.is_empty() {
+        let queue = std.sync.Mutex.new(todo)
+        let done = std.sync.Mutex.new(Vec.new<Seen>())
+        scope {
+            let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for _i in 0..workers { tasks.push_linear(fork { work(queue, done, old, aliases, interop) }) }
+            Vec.drain_with(move tasks) { move task => std.tasks.Task.join_ok(move task) }
+        }
+        let _empty = std.sync.Mutex.into_inner(move queue)
+        todo = []
+        for s in std.sync.Mutex.into_inner(move done) {
+            for path in s.next { if asked.insert(path.clone()) { todo.push(path.clone()) } }
+            links.known.insert(s.path.clone(), s.next.clone())
+            if s.js is .Some(_) { fresh.push(s.clone()) }
+        }
+    }
+    if !fresh.is_empty() { write(made, old, fresh)? }
+    links
+}

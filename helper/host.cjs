@@ -97,10 +97,11 @@ let running;
 /** What `fc.configureGlobal` was given. */
 const shared = {};
 const world = watch([globalThis, expect, added, shared, ...watch.BUILT_INS]);
+const loader = createLoader({ root, ...built });
 const modules = createModules({
   world,
   root,
-  compile: createLoader({ root, ...built }),
+  compile: loader.compile,
   aliases: built.aliases,
   keepLoaded: settings.keepLoaded,
   replace: settings.replace,
@@ -151,6 +152,9 @@ const soon = (work) =>
 
 /** `@vitest-environment jsdom` at the top of a file asks for a browser. */
 function refuseBrowser(path) {
+  if (!loader.asks(path)) {
+    return;
+  }
   const text = fs.readFileSync(path, 'utf8').slice(0, 2000);
   const wanted = /@(?:vitest|jest)-environment\s+([\w-]+)/.exec(text)?.[1] ?? 'node';
   if (wanted !== 'node') {

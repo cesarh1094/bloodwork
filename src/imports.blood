@@ -7,16 +7,11 @@ pub fn is_test(path: str) -> bool { path.ends_with(".test.ts") || path.ends_with
 
 pub fn is_source(path: str) -> bool { path.ends_with(".ts") && !path.ends_with(".d.ts") }
 
-/// What each file imports, read once.
-pub struct Links {
-    aliases: Vec<bloodwork.settings.Alias>
-    known: Map<str, Vec<str>>
-}
-
-pub fn Links.new(aliases: Vec<bloodwork.settings.Alias>) -> Links { Links { aliases: aliases.clone(), known: Map.new() } }
+/// What each file imports.
+pub struct Links { pub known: Map<str, Vec<str>> }
 
 /// Every quoted text that may name a file: `./a`, or one an alias matches.
-fn quoted(l: Links, source: str) -> Vec<str> {
+pub fn quoted(aliases: Vec<bloodwork.settings.Alias>, source: str) -> Vec<str> {
     let found: Vec<str> = []
     let bytes = std.bytes.of_str(source)
     let at: u64 = 0
@@ -26,9 +21,9 @@ fn quoted(l: Links, source: str) -> Vec<str> {
         at = open + 1
         let line = std.bytes.find_byte(bytes, at, bytes.len(), '\n')
         let close = std.bytes.find_byte(bytes, at, line, bytes[open])
-        if close < line && (bytes[at] == '.' || !l.aliases.is_empty()) {
+        if close < line && (bytes[at] == '.' || !aliases.is_empty()) {
             let text = source[at..close].clone()
-            if text.starts_with(".") || l.aliases.any({ a => matched(a.name, text) is .Some(_) }) {
+            if text.starts_with(".") || aliases.any({ a => matched(a.name, text) is .Some(_) }) {
                 found.push(text)
                 at = close + 1
             }
@@ -62,9 +57,9 @@ fn on_disk(base: str) -> Option<str> needs { std.sys.Fs } {
     .None
 }
 
-fn resolve(l: Links, from_file: str, path: str) -> Option<str> needs { std.sys.Fs } {
+pub fn resolve(aliases: Vec<bloodwork.settings.Alias>, from_file: str, path: str) -> Option<str> needs { std.sys.Fs } {
     if path.starts_with(".") { return on_disk(std.path.normalize(std.path.join(std.path.parent(from_file) ?? "", path))) }
-    for a in l.aliases {
+    for a in aliases {
         if matched(a.name, path) is .Some(rest) {
             for target in a.targets { if on_disk(target.replace("*", rest)) is .Some(found) { return .Some(found) } }
         }
@@ -72,24 +67,14 @@ fn resolve(l: Links, from_file: str, path: str) -> Option<str> needs { std.sys.F
     .None
 }
 
-fn Links.follow(mut l: Links, file: str) -> Vec<str> needs { std.sys.Fs } {
-    if l.known.get_view(file) is .Some(next) { return next.to_owned() }
-    let next: Vec<str> = []
-    if is_source(file) {
-        for path in quoted(l, std.sys.Fs.read_text(file) ?? "") { if resolve(l, file, path) is .Some(target) { next.push(target.clone()) } }
-    }
-    l.known.insert(file.clone(), next.clone())
-    next
-}
-
 /// Every file these files reach through their imports, themselves included.
-pub fn Links.reached(mut l: Links, starts: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+pub fn Links.reached(l: Links, starts: Vec<str>) -> Vec<str> {
     let seen: Set<str> = Set.new()
     let todo = starts.clone()
     while !todo.is_empty() {
         let file = todo.pop() ?? ""
         if !seen.insert(file.clone()) { continue }
-        for next in l.follow(file) { todo.push(next.clone()) }
+        for next in l.known.lookup(file) ?? [] { todo.push(next.clone()) }
     }
     [f.clone() for f in seen.items_view()]
 }

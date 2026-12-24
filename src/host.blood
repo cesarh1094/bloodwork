@@ -7,7 +7,7 @@ const EXIT_NS: u64 = 1_000_000_000
 @derive(std.Json)
 pub struct Setup {
     /// Where the translated files are.
-    pub js: str
+    pub pack: str
     /// Where the files with bugs in them are, and which files those are.
     pub planted: str
     pub changed: Vec<str>
