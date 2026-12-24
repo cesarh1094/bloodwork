@@ -25,30 +25,40 @@ fn remember(files: Vec<bloodwork.TestFile>) needs { std.sys.Fs } fails { std.sys
     bloodwork.translate.save(TIMES, std.json.encode([Seen { path: f.path.clone(), us: f.ms * 1000 } for f in files]))?
 }
 
-/// Failures come as name, message, name, message.
-fn pairs(texts: Vec<str>) -> Vec<bloodwork.Failure> {
-    [bloodwork.Failure { name: texts[2 * i].clone(), message: texts[2 * i + 1].clone() } for i in 0..texts.len() / 2]
-}
-
 fn work(queue: std.sync.Mutex<Queue>, setup: str, number: u64) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
     let h = bloodwork.host.Host.new(setup, number)
     loop {
         let path = queue.with { mut q => q.waiting.pop() ?? "" }
         if path.is_empty() { break }
-        let report = bloodwork.trial.first(mut h, 0, path, false, 2)
-        let failures = pairs(report.failures)
-        let failed_at_all = !failures.is_empty()
-        let failed = [f.name.len() for f in failures if f.name != bloodwork.trial.LOADING].len()
+        let run = bloodwork.trial.first(mut h, 0, path, false, 2)
         queue.with { mut q => q.files.push(bloodwork.TestFile {
             path: path.clone()
-            ms: (report.load_us + report.run_us) / 1000
-            passed: report.times.len() - std.num.min(failed, report.times.len())
-            skipped: report.names.fold(report.skipped, { (n: u64, name: str) -> u64 => if name.is_empty() { n + 1 } else { n } })
-            failures: failures.clone()
-            retried: if failed_at_all { "" } else { report.retried.clone() }
+            ms: (run.load_us + run.run_us) / 1000
+            passed: run.passed()
+            skipped: run.skipped()
+            failures: run.failures()
+            retried: if run.is_sound() { run.retried.clone() } else { "" }
         }) }
     }
     bloodwork.host.finish(move h)
+}
+
+/// Tells someone who waits how far the run is.
+fn watch(queue: std.sync.Mutex<Queue>, total: u64) needs { std.sys.Stdio, std.sys.Clock } {
+    let done: u64 = 0
+    let shown = ""
+    while done < total {
+        std.time.sleep(std.time.millis(20))
+        let failed: u64 = 0
+        queue.with { mut q =>
+            done = q.files.len()
+            failed = sum([f.failures.len() for f in q.files])
+        }
+        let now = bloodwork.pretty.testing(done, total, failed)
+        if now != shown { bloodwork.pretty.redraw(now) }
+        shown = now
+    }
+    bloodwork.pretty.redraw("")
 }
 
 /// The test files these words ask for, and the lines in them. A file named without a line runs whole.
@@ -83,10 +93,12 @@ pub fn all(o: bloodwork.Options) -> bloodwork.TestReport needs { std.sys.Process
     by_time(mut tests)
     let setup = w.note("", [], true, o.name, spots)?
     let count = std.num.min(w.workers, tests.len())
+    let total = tests.len()
     let queue = std.sync.Mutex.new(Queue { waiting: tests, files: [] })
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for i in 1..=count { tasks.push_linear(fork { work(queue, setup, i) }) }
+        if o.live { tasks.push_linear(fork { watch(queue, total) }) }
         Vec.drain_with(move tasks) { move task => std.tasks.Task.join_ok(move task) }
     }
     let Queue { files, .. } = std.sync.Mutex.into_inner(move queue)

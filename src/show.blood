@@ -2,12 +2,12 @@ namespace bloodwork.show
 
 const WIDTH: u64 = 60
 
-fn seconds(ms: u64) -> str { "${ms / 1000}.${ms % 1000 / 100} s" }
+pub fn seconds(ms: u64) -> str { "${ms / 1000}.${ms % 1000 / 100} s" }
 
 fn indented(text: str) -> str { text.replace("\n", "\n    ") }
 
 /// One line, short enough to read.
-fn brief(text: str) -> str {
+pub fn brief(text: str) -> str {
     let line = std.text.join([w.clone() for w in text.replace("\n", " ").split(" ") if !w.is_empty()], " ")
     if line.len() <= WIDTH { return line }
     let end = WIDTH
@@ -35,6 +35,12 @@ fn listed(r: bloodwork.MutationReport, wanted: bloodwork.Verdict, title: str, mu
         out.push_str("  ${m.file}:${m.line}:${m.column}  ${brief(m.original)}  ->  $text\n")
     }
     out.push_str("\n")
+}
+
+/// How far a mutation run is.
+pub fn progress(p: bloodwork.plan.Progress) -> str {
+    if p.tried == 0 { return "Running ${p.files} test files without bugs first" }
+    "${p.tried} of ${p.bugs} bugs tried, ${p.caught} caught"
 }
 
 /// A mutation report for people: only what needs a look.

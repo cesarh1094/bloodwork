@@ -36,10 +36,23 @@ pub struct Command {
     pub report: bool = false
 }
 
-@derive(std.Json, Copy)
-pub struct Time {
+/// A test Node found, and whether it should run.
+@derive(std.Json)
+pub struct Listed {
+    pub name: str
+    pub on: bool
+}
+
+/// `Left` means the test skipped itself while it ran.
+@derive(std.Json, Copy, Eq)
+pub enum How { Passed, Failed, Left }
+
+@derive(std.Json)
+pub struct Ended {
     pub index: u64
+    pub how: How
     pub us: u64
+    pub message: str
 }
 
 @derive(std.Json)
@@ -64,12 +77,11 @@ pub struct Reply {
     pub reached: Vec<u64>
     pub us: u64
     pub expired: bool
-    /// Tests that left while they ran.
-    pub skipped: u64
     pub rss: u64
-    pub names: Vec<str>
-    pub times: Vec<Time>
-    pub failures: Vec<str>
+    pub tests: Vec<Listed>
+    pub ended: Vec<Ended>
+    /// What went wrong in a hook.
+    pub problems: Vec<bloodwork.Failure>
     pub mutants: Vec<Cover>
 }
 

@@ -1,0 +1,24 @@
+namespace bloodwork.pretty
+
+fn at(line: str) -> str { if place(line) is .Some(p) { "${p.path}|${p.line}" } else { "" } }
+
+test "finds the project's own line in a trace" {
+    assert at("    at Object.run (src/a.test.ts:6:19)") == "src/a.test.ts|6"
+    assert at("    at src/a.ts:12:1") == "src/a.ts|12"
+    assert at("    at search.next (<anonymous>)") == ""
+    assert at("received 1:2:3") == ""
+}
+
+test "a strip keeps its width and never hides a bug that was missed" (caught: u64, missed: u64, uncovered: u64) {
+    let parts: Vec<u64> = [caught % 5000, 1 + missed % 5000, uncovered % 5000]
+    let s = shares(parts, CELLS)
+    assert s[1] > 0
+    assert s[0] + s[1] + s[2] <= CELLS
+    if parts[0] + parts[1] + parts[2] >= CELLS { assert s[0] + s[1] + s[2] == CELLS }
+}
+
+test "numbers are grouped" {
+    assert number(999) == "999"
+    assert number(1004) == "1,004"
+    assert number(1020300) == "1,020,300"
+}

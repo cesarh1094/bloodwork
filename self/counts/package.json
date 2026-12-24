@@ -1,0 +1,5 @@
+{
+  "name": "bloodwork-self-counts",
+  "private": true,
+  "description": "Tests that end in ways that are easy to count wrong: 2 pass, 2 fail, and so does the cleanup."
+}

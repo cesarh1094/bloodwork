@@ -1,6 +1,7 @@
 namespace bloodwork.plan
 
 const AGAIN: str = "Fails when loaded again"
+const SILENT: str = "Node stopped before it could say which code these tests reach"
 
 /// How a file must be loaded again so its tests still pass.
 @derive(Copy, Eq)
@@ -26,11 +27,13 @@ struct File {
     reuse: Reuse
     workers: u64
     opened: bool
+    /// Nobody knows which bugs its tests reach.
+    silent: bool
     broken: str
 }
 
 fn File.new(path: str) -> File {
-    File { path: path.clone(), covers: [], jobs: [], load_us: 0, run_us: 0, clean: .Unchecked, reuse: .InPlace, workers: 0, opened: false, broken: "" }
+    File { path: path.clone(), covers: [], jobs: [], load_us: 0, run_us: 0, clean: .Unchecked, reuse: .InPlace, workers: 0, opened: false, silent: false, broken: "" }
 }
 
 /// What is known about one bug.
@@ -75,9 +78,7 @@ pub enum Task {
 fn sum(values: Vec<u64>) -> u64 { values.fold(0, { (a: u64, b: u64) -> u64 => a + b }) }
 
 /// Turns what a first run saw into jobs: one per mutant, and one group for the mutants that act while the file loads.
-fn File.schedule(mut f: File, times: Vec<bloodwork.host.Time>, keep: bool) {
-    let cost: Map<u64, u64> = Map.new()
-    for t in times { cost.insert(t.index, t.us) }
+fn File.schedule(mut f: File, tests: Vec<bloodwork.results.Tested>, keep: bool) {
     let group: Vec<u64> = []
     for i in 0..f.covers.len() {
         let c = f.covers[i]
@@ -85,7 +86,7 @@ fn File.schedule(mut f: File, times: Vec<bloodwork.host.Time>, keep: bool) {
         if reloads {
             group.push(i)
         } else {
-            f.jobs.push(Job { covers: [i], us: sum([cost.get(t) ?? 0 for t in c.tests]) })
+            f.jobs.push(Job { covers: [i], us: sum([tests[t].us for t in c.tests if t < tests.len()]) })
         }
     }
     if !group.is_empty() { f.jobs.push(Job { covers: move group, us: 3 * (f.load_us + f.run_us) }) }
@@ -192,14 +193,17 @@ fn State.release(mut s: State, file: u64, covers: Vec<u64>) {
 pub fn State.path(s: State, file: u64) -> str { s.files[file].path.clone() }
 
 /// Takes in the first run of a file, without bugs.
-pub fn State.ran(mut s: State, file: u64, report: bloodwork.trial.Report) {
-    s.files[file].load_us = report.load_us
-    s.files[file].run_us = report.run_us
-    if !report.times.is_empty() { s.files[file].covers = report.covers.clone() }
-    if report.failures.is_empty() {
-        s.files[file].schedule(report.times, s.keep)
+pub fn State.ran(mut s: State, file: u64, run: bloodwork.results.FirstRun) {
+    s.files[file].load_us = run.load_us
+    s.files[file].run_us = run.run_us
+    if !run.is_sound() {
+        s.files[file].broken = run.explained("\n")
+    } else if run.covers is .Some(covers) {
+        s.files[file].covers = covers.clone()
+        s.files[file].schedule(run.tests, s.keep)
     } else {
-        s.files[file].broken = std.text.join(report.failures, "\n")
+        s.files[file].silent = true
+        s.files[file].broken = SILENT
     }
     s.busy -= 1
 }
@@ -275,9 +279,10 @@ fn requeue(mut s: State, file: u64, covers: Vec<u64>, parts: u64) {
 pub fn State.verdicts(s: State) -> Vec<Found> {
     let covered: Set<u64> = Set.new()
     for f in s.files { for c in f.covers { let _new = covered.insert(c.id) } }
+    let silent = s.files.any({ f => f.silent })
     [match s.found.lookup(id) {
         .Some(f) => Found { verdict: f.verdict, r#test: f.r#test.clone(), testFile: f.testFile.clone() }
-        .None => Found { verdict: if covered.contains(id) { .Undecided } else { .NotCovered }, r#test: "", testFile: "" }
+        .None => Found { verdict: if silent || covered.contains(id) { .Undecided } else { .NotCovered }, r#test: "", testFile: "" }
     } for id in 0..s.bugs]
 }
 
@@ -286,9 +291,14 @@ pub fn State.broken(s: State) -> Vec<bloodwork.Skipped> {
     [bloodwork.Skipped { path: f.path.clone(), isTest: true, why: f.broken.clone() } for f in s.files if !f.broken.is_empty()]
 }
 
-/// How far the run is, for people.
-pub fn State.progress(s: State) -> str {
-    if s.found.is_empty() { return "Running ${s.files.len()} test files without bugs first" }
+pub struct Progress {
+    pub files: u64
+    pub bugs: u64
+    pub tried: u64
+    pub caught: u64
+}
+
+pub fn State.progress(s: State) -> Progress {
     let caught = [id for id in s.found.keys() if s.is_caught(id)]
-    "${s.found.len()} of ${s.bugs} bugs tried, ${caught.len()} caught"
+    Progress { files: s.files.len(), bugs: s.bugs, tried: s.found.len(), caught: caught.len() }
 }

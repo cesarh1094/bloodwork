@@ -63,27 +63,28 @@ fn read_call(args: Vec<str>) -> Call fails { Problem } {
     call
 }
 
-fn handle(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, Problem } {
+fn handle(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, Problem } {
     if serve(args)? { return 0 }
     let first = args.get(0) ?? ""
     match first {
         "--help" | "-h" | "help" => std.sys.Stdio.write_out(HELP)?
-        "--version" | "-V" => std.sys.Stdio.write_out("0.3.3\n")?
+        "--version" | "-V" => std.sys.Stdio.write_out("0.4.0\n")?
         "js" => for file in args.slice(1, args.len()) { bloodwork.serving.translated(file)? }
         "plant" => std.sys.Stdio.write_out(std.json.encode(bloodwork.plant.everywhere(bloodwork.targets.read(args.slice(1, args.len()))?)?))?
         _ => {
             let call = read_call(args)?
             if call.config != bloodwork.settings.FILE && !std.sys.Fs.exists(call.config)? { fail Problem { message: "There is no ${call.config}" } }
-            let options = Options { only: call.words.clone(), name: call.name.clone(), settings: bloodwork.settings.read(call.config)?, progress: !call.json }
+            let pretty = !call.json && bloodwork.pretty.is_wanted()
+            let options = Options { only: call.words.clone(), name: call.name.clone(), settings: bloodwork.settings.read(call.config)?, progress: !call.json, live: pretty }
             if call.workers > 0 { options.settings.workers = call.workers }
             if call.mutate {
                 if !call.name.is_empty() { fail Problem { message: "--name works without mutate only" } }
                 let report = mutate(options)?
-                std.sys.Stdio.write_out(if call.json { "${std.json.encode(report)}\n" } else { bloodwork.show.mutants(report) })?
+                std.sys.Stdio.write_out(if call.json { "${std.json.encode(report)}\n" } else if pretty { bloodwork.pretty.mutants(report) } else { bloodwork.show.mutants(report) })?
                 return if report.undecided > 0 || report.skipped.any({ s => s.isTest }) { 1 } else { 0 }
             }
             let report = run(options)?
-            std.sys.Stdio.write_out(if call.json { "${std.json.encode(report)}\n" } else { bloodwork.show.tests(report) })?
+            std.sys.Stdio.write_out(if call.json { "${std.json.encode(report)}\n" } else if pretty { bloodwork.pretty.tests(report) } else { bloodwork.show.tests(report) })?
             return if report.failed == 0 { 0 } else { 1 }
         }
     }

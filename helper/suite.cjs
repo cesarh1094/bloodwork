@@ -210,7 +210,9 @@ function createRunner({ defaultTimeout, onExpire, beforeTest = () => undefined }
         try {
           await call(step, kind, on.limit);
         } catch (error) {
-          failure ??= { test: -1, name: `${fullName(node)} ${kind}`, error };
+          const name = `${fullName(node)} ${kind}`.trim();
+          on.problem?.(name, error);
+          failure ??= { test: -1, name, error };
         }
       }
     };

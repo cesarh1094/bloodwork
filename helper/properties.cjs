@@ -205,16 +205,22 @@ module.exports = function createProperties({ blood, shared, shrinks, explore }) 
     const check = args.pop();
     return { all: all(args), check, isAsync: false };
   };
+  const FALSE = new Error('The property returned false');
   const describe = (error, index, args, seed) => {
     const failure = new Error(
       `Property failed on case ${index + 1}: ${inspect(args, {
         depth: 6
       })}\nTo run it again: { seed: ${seed} }\n${error?.message ?? error}`
     );
+    const trace = String(error?.stack ?? '')
+      .split('\n')
+      .filter((line) => /^\s+at /.test(line));
+    if (trace.length && error !== FALSE) {
+      failure.stack = [failure, ...trace].join('\n');
+    }
     failure.cause = error;
     return failure;
   };
-  const FALSE = new Error('The property returned false');
 
   function* search({ all: parts }, given) {
     const {

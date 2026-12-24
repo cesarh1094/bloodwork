@@ -1,0 +1,264 @@
+/// Reports for someone at a terminal. `show` writes the same for programs, files and agents.
+namespace bloodwork.pretty
+
+/// More files than this are not listed one by one.
+const LISTED: u64 = 20
+const CELLS: u64 = 25
+const NAMED_LINES: u64 = 15
+
+/// A terminal in which nobody but a person reads along. Agents, CI and people who want no color say so in these.
+const NOT_FOR: Vec<str> = [
+    "NO_COLOR", "CI", "AI_AGENT", "AGENT", "CLAUDECODE", "CLAUDE_CODE", "CODEX_SANDBOX", "CODEX_CI", "CODEX_THREAD_ID", "CURSOR_AGENT", "GEMINI_CLI", "QWEN_CODE",
+    "COPILOT_CLI", "COPILOT_AGENT", "COPILOT_AGENT_SESSION_ID", "OPENCODE", "ANTIGRAVITY_AGENT", "AUGMENT_AGENT", "AMP_CURRENT_THREAD_ID", "CRUSH", "PI_CODING_AGENT", "JUNIE_DATA"
+]
+
+pub fn is_wanted() -> bool needs { std.sys.Stdio, std.sys.Env } {
+    let terminal = std.sys.Stdio.is_tty(1) && std.sys.Stdio.is_tty(2) && (std.sys.Env.var_non_empty("TERM") ?? "dumb") != "dumb"
+    terminal && NOT_FOR.all({ name => std.sys.Env.var_non_empty(name) is .None })
+}
+
+fn painted(text: str, on: u64, off: u64) -> str { if text.is_empty() { "" } else { "\u{1b}[${on}m$text\u{1b}[${off}m" } }
+
+fn red(text: str) -> str { painted(text, 31, 39) }
+
+fn green(text: str) -> str { painted(text, 32, 39) }
+
+fn yellow(text: str) -> str { painted(text, 33, 39) }
+
+fn dim(text: str) -> str { painted(text, 2, 22) }
+
+fn bold(text: str) -> str { painted(text, 1, 22) }
+
+fn wide(text: str, width: u64) -> str { "$text${" ".repeat(width - std.num.min(width, std.text.str_width(text)))}" }
+
+fn widest(texts: Vec<str>) -> u64 { texts.fold(0, { (n: u64, t: str) -> u64 => std.num.max(n, std.text.str_width(t)) }) }
+
+/// 1204 as 1,204.
+fn number(n: u64) -> str {
+    if n < 1000 { return "$n" }
+    let rest = "${n % 1000}"
+    "${number(n / 1000)},${"0".repeat(3 - rest.len())}$rest"
+}
+
+fn many(n: u64, what: str) -> str { if n == 1 { "1 $what" } else { "${number(n)} ${what}s" } }
+
+fn time(ms: u64) -> str { if ms < 1000 { "$ms ms" } else { bloodwork.show.seconds(ms) } }
+
+struct Place {
+    path: str
+    line: u64
+}
+
+/// The file and line in one line of a trace, such as `at Object.run (src/a.ts:6:19)`.
+fn place(line: str) -> Option<Place> {
+    let text = line.trim()
+    if !text.starts_with("at ") { return .None }
+    let words = text.split(" ")
+    let parts = std.text.trim_matches(words.pop() ?? "", "()").split(":")
+    if parts.len() != 3 || parts[0].is_empty() || parts[0].starts_with("<") { return .None }
+    let number = std.num.parse_u64(parts[1]) ?? 0
+    if number == 0 { .None } else { .Some(Place { path: parts[0].clone(), line: number }) }
+}
+
+/// The line that failed, between its neighbors.
+fn excerpt(p: Place) -> Vec<str> needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(p.path)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }
+    let lines = text.lines()
+    if p.line > lines.len() { return [] }
+    let from = std.num.max(p.line, 2) - 1
+    let shown = [n for n in from..=std.num.min(p.line + 1, lines.len())]
+    let filled = [lines[n - 1].clone() for n in shown if !lines[n - 1].trim().is_empty()]
+    let margin = filled.fold(std.u64.MAX, { (m: u64, l: str) -> u64 => std.num.min(m, l.len() - std.text.trim_start(l).len()) })
+    let digits = "${p.line + 1}".len()
+    [
+        {
+            let line = lines[n - 1]
+            let code = if line.trim().is_empty() { "" } else { line[margin..line.len()].clone() }
+            let at = "${" ".repeat(digits - "$n".len())}$n"
+            if n == p.line { "${red("›")} $at  $code" } else { dim("  $at  $code") }
+        }
+        for n in shown
+    ]
+}
+
+/// What was wanted in green, what came in red, and the values that break a property in yellow.
+fn message(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let color: u64 = 39
+    for whole in text.lines() {
+        let line = if out.is_empty() && whole.starts_with("Error: ") { whole[7..whole.len()].clone() } else { whole.clone() }
+        let start: u64 = 0
+        if line.starts_with("expected to") || line.starts_with("expected not to") {
+            color = 32
+            start = (std.text.find(line, "(") ?? line.len() - 1) + 1
+        } else if line.starts_with("received ") {
+            color = 31
+            start = 9
+        } else if line.starts_with("Property failed on case ") {
+            color = 33
+            start = (std.text.find(line, ": ") ?? line.len() - 2) + 2
+        } else if line.starts_with("To run it again: ") {
+            color = 39
+            out.push(dim(line))
+            continue
+        }
+        out.push("${line[0..start]}${painted(line[start..line.len()], color, 39)}")
+    }
+    out
+}
+
+fn say(mut out: std.bytes.Bytes, lines: Vec<str>, indent: str) { for l in lines { out.push_str(if l.is_empty() { "\n" } else { "$indent$l\n" }) } }
+
+fn failed(f: bloodwork.Failure, path: str, mut out: std.bytes.Bytes) needs { std.sys.Fs } {
+    let words = [l.clone() for l in f.message.lines() if !l.trim().starts_with("at ")]
+    let places: Vec<Place> = []
+    for l in f.message.lines() { if place(l) is .Some(p) && !p.path.contains("node_modules/") && !places.any({ q => q.path == p.path && q.line == p.line }) { places.push(Place { path: p.path.clone(), line: p.line }) } }
+    say(mut out, [red("${bold("✕")} ${bold(f.name)}")], "  ")
+    if places.is_empty() {
+        say(mut out, [dim(path), ""], "    ")
+    } else {
+        say(mut out, [dim("${places[0].path}:${places[0].line}"), ""], "    ")
+        let code = excerpt(places[0])
+        say(mut out, code, "    ")
+        if !code.is_empty() { out.push_str("\n") }
+    }
+    say(mut out, message(std.text.join(words, "\n")), "    ")
+    for i in 1..places.len() { if i < 4 { say(mut out, [dim("called from ${places[i].path}:${places[i].line}")], "    ") } }
+    out.push_str("\n")
+}
+
+fn row(f: bloodwork.TestFile, width: u64) -> str {
+    let bad = f.failures.len()
+    let mark = if bad > 0 { red("✕") } else if !f.retried.is_empty() { yellow("!") } else if f.passed == 0 { dim("-") } else { green("✓") }
+    let text = if bad > 0 { "$bad failed" } else if f.passed == 0 { "${f.skipped} skipped" } else { many(f.passed, "test") }
+    "$mark ${wide(f.path, width)}   ${dim("${wide(text, 10)}  ${time(f.ms)}")}"
+}
+
+/// A test report: every failure with its code, then the files, then the result.
+pub fn tests(r: bloodwork.TestReport) -> str needs { std.sys.Fs } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("\n")
+    for f in r.files {
+        for failure in f.failures { failed(failure, f.path, mut out) }
+        if !f.retried.is_empty() {
+            say(mut out, [yellow("${bold("!")} ${bold(f.path)}"), "failed once, then passed in a new process"], "  ")
+            say(mut out, [dim(l.trim()) for l in f.retried.lines()], "    ")
+            out.push_str("\n")
+        }
+    }
+    let files = [i for i in 0..r.files.len() if r.files.len() <= LISTED || !r.files[i].failures.is_empty() || !r.files[i].retried.is_empty()]
+    let width = widest([r.files[i].path.clone() for i in files])
+    say(mut out, [row(r.files[i], width) for i in files], "  ")
+    if !files.is_empty() { out.push_str("\n") }
+    let parts: Vec<str> = []
+    if r.failed > 0 { parts.push(red(bold("${number(r.failed)} failed"))) }
+    if r.failed == 0 { parts.push(green(bold("${number(r.passed)} passed"))) } else if r.passed > 0 { parts.push(green("${number(r.passed)} passed")) }
+    if r.skipped > 0 { parts.push(dim("${number(r.skipped)} skipped")) }
+    if r.files.len() > LISTED { parts.push(dim("${number(r.files.len())} files")) }
+    parts.push(dim(bloodwork.show.seconds(r.ms)))
+    say(mut out, [std.text.join(parts, "   "), ""], "  ")
+    out.to_str() ?? ""
+}
+
+/// How many of these cells each part gets. A part that is there at all gets one.
+fn shares(parts: Vec<u64>, cells: u64) -> Vec<u64> {
+    let total = parts.fold(0, { (a: u64, b: u64) -> u64 => a + b })
+    if total <= cells { return parts.clone() }
+    let out = [if p == 0 { 0 } else { std.num.max(1, p * cells / total) } for p in parts]
+    let used = out.fold(0, { (a: u64, b: u64) -> u64 => a + b })
+    let largest: u64 = 0
+    for i in 0..parts.len() { if parts[i] > parts[largest] { largest = i } }
+    out[largest] = out[largest] + cells - std.num.min(cells, used)
+    out
+}
+
+/// One cell for each bug, or for a few of them when there are many.
+fn strip(caught: u64, missed: u64, undecided: u64, uncovered: u64) -> str {
+    let s = shares([caught, missed, undecided, uncovered], CELLS)
+    "${green("■".repeat(s[0]))}${red("□".repeat(s[1]))}${yellow("?".repeat(s[2]))}${dim("·".repeat(s[3]))}"
+}
+
+fn having(mutants: Vec<bloodwork.Mutant>, file: str, wanted: Vec<bloodwork.Verdict>) -> Vec<u64> { [m.line for m in mutants if m.file == file && wanted.contains(m.verdict)] }
+
+/// The lines with these bugs, one row for each file.
+fn lines(r: bloodwork.MutationReport, files: Vec<str>, wanted: bloodwork.Verdict, title: str, mut out: std.bytes.Bytes) {
+    let rows: Vec<(str, str)> = []
+    for file in files {
+        let all: Vec<u64> = []
+        for n in having(r.mutants, file, [wanted]) { if !all.contains(n) { all.push(n) } }
+        if all.is_empty() { continue }
+        all.sort_by_key({ n => n })
+        let some = std.text.join(["$n" for n in all.slice(0, std.num.min(all.len(), NAMED_LINES))], ", ")
+        let more = if all.len() > NAMED_LINES { " and ${all.len() - NAMED_LINES} more" } else { "" }
+        rows.push((file.clone(), "${if all.len() == 1 { "line" } else { "lines" }} $some$more"))
+    }
+    if rows.is_empty() { return }
+    let width = widest([row.0.clone() for row in rows])
+    say(mut out, [bold(title), ""], "  ")
+    say(mut out, ["${wide(row.0, width)}   ${dim(row.1)}" for row in rows], "  ")
+    out.push_str("\n")
+}
+
+/// A mutation report: every missed bug as a change, then how each file did.
+pub fn mutants(r: bloodwork.MutationReport) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("\n")
+    for s in r.skipped {
+        say(mut out, [yellow("${bold("!")} ${bold(s.path)}"), "left out"], "  ")
+        say(mut out, [dim(l.trim()) for l in s.why.lines()], "    ")
+        out.push_str("\n")
+    }
+    let files: Vec<str> = []
+    for m in r.mutants { if !files.contains(m.file) { files.push(m.file.clone()) } }
+    if r.missed > 0 { say(mut out, [bold("Your tests still pass with ${if r.missed == 1 { "this bug" } else { "these bugs" }} in"), ""], "  ") }
+    let above = ""
+    for m in r.mutants {
+        if !(m.verdict is .Missed) { continue }
+        let at = "${m.file}:${m.line}"
+        if at != above { say(mut out, [dim(at)], "  ") }
+        above = at
+        let bug = if m.replacement.is_empty() { "(nothing)" } else { bloodwork.show.brief(m.replacement) }
+        say(mut out, [red("- ${bloodwork.show.brief(m.original)}"), green("+ $bug"), ""], "  ")
+    }
+    lines(r, files, .NotCovered, "No test runs this code", mut out)
+    lines(r, files, .Undecided, "Not decided, because of a test file that was left out", mut out)
+    let listed = [f.clone() for f in files if files.len() <= LISTED || !having(r.mutants, f, [.Missed]).is_empty()]
+    let width = widest(listed)
+    for f in listed {
+        let caught = having(r.mutants, f, [.Caught, .TimedOut]).len()
+        let missed = having(r.mutants, f, [.Missed]).len()
+        let undecided = having(r.mutants, f, [.Undecided]).len()
+        let uncovered = having(r.mutants, f, [.NotCovered]).len()
+        let total = caught + missed + undecided + uncovered
+        let gap = " ".repeat(CELLS - std.num.min(total, CELLS))
+        say(mut out, ["${wide(f, width)}   ${strip(caught, missed, undecided, uncovered)}$gap   ${dim("$caught of $total")}"], "  ")
+    }
+    if !listed.is_empty() { out.push_str("\n") }
+    let parts: Vec<str> = [bold(if r.missed + r.notCovered + r.undecided == 0 { green("${r.score}% caught") } else { "${r.score}% caught" }), "${number(r.caught)} of ${many(r.mutants.len(), "bug")}"]
+    if r.missed > 0 { parts.push(red("${number(r.missed)} missed")) }
+    if r.notCovered > 0 { parts.push(dim("${number(r.notCovered)} not covered")) }
+    if r.undecided > 0 { parts.push(yellow("${number(r.undecided)} undecided")) }
+    parts.push(dim(bloodwork.show.seconds(r.ms)))
+    say(mut out, [std.text.join(parts, "   "), ""], "  ")
+    out.to_str() ?? ""
+}
+
+fn bar(done: u64, total: u64) -> str {
+    let full = if total == 0 { 0 } else { std.num.min(CELLS, done * CELLS / total) }
+    "${green("■".repeat(full))}${dim("□".repeat(CELLS - full))}"
+}
+
+pub fn testing(done: u64, total: u64, failed: u64) -> str {
+    let bad = if failed > 0 { "   ${red("${number(failed)} failed")}" } else { "" }
+    "${bar(done, total)}  ${number(done)} of ${many(total, "file")}$bad"
+}
+
+pub fn planting(p: bloodwork.plan.Progress) -> str {
+    if p.tried == 0 { return "${bar(0, 1)}  first ${many(p.files, "test file")} without bugs" }
+    "${bar(p.tried, p.bugs)}  ${number(p.tried)} of ${many(p.bugs, "bug")} tried   ${green("${number(p.caught)} caught")}"
+}
+
+/// Writes one line over the last one. A narrow terminal cuts it off instead of starting a new line.
+pub fn redraw(line: str) needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_err_bytes("\r\u{1b}[2K${if line.is_empty() { "" } else { "\u{1b}[?7l  $line\u{1b}[?7h" }}")? } catch { std.sys.IoError { .. } => {} }
+}

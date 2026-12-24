@@ -226,11 +226,10 @@ const EMPTY = {
   reached: [],
   us: 0,
   expired: false,
-  skipped: 0,
   rss: 0,
-  names: [],
-  times: [],
-  failures: [],
+  tests: [],
+  ended: [],
+  problems: [],
   mutants: []
 };
 /** The error, with only the project's own lines in its trace. */
@@ -308,10 +307,11 @@ const commands = {
     return outcome(failure, {
       us: micros(started),
       rss: process.memoryUsage().rss,
-      names: command.report
-        ? suite.tests.map((test) =>
-            suites.enabled(suite, test) ? fullName(test) : ''
-          )
+      tests: command.report
+        ? suite.tests.map((test) => ({
+            name: fullName(test),
+            on: suites.enabled(suite, test)
+          }))
         : []
     });
   },
@@ -320,9 +320,8 @@ const commands = {
     activate(command);
     const wanted = command.tests.length ? new Set(command.tests) : undefined;
     const limit = { at: now() + command.limitMs, expired: false };
-    const times = [];
-    const failures = [];
-    let skipped = 0;
+    const ended = [];
+    const problems = [];
     let startedTest;
     const started = now();
     const failure = await runner.runBlock(suite.top, {
@@ -349,25 +348,28 @@ const commands = {
         startedTest = now();
       },
       end: (test, failed, left) => {
-        if (command.report) {
-          write('>');
-        }
-        if (left) {
-          skipped += 1;
+        if (!command.report) {
           return;
         }
-        times.push({ index: test.index, us: micros(startedTest) });
-        if (failed) {
-          failures.push(failed.name, readable(failed.error));
+        write('>');
+        ended.push({
+          index: test.index,
+          how: left ? 'Left' : failed ? 'Failed' : 'Passed',
+          us: micros(startedTest),
+          message: failed ? readable(failed.error) : ''
+        });
+      },
+      problem: (name, error) => {
+        if (command.report) {
+          problems.push({ name, message: readable(error) });
         }
       }
     });
     return outcome(failure, {
       us: micros(started),
       expired: limit.expired,
-      skipped,
-      times: command.report ? times : [],
-      failures: command.report ? failures : []
+      ended,
+      problems
     });
   },
 

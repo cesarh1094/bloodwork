@@ -17,11 +17,16 @@ npx bloodwork mutate    # plant bugs, and list the ones no test notices
 
 That is all. To keep one version for everybody, add it to the project: `npm install --save-dev bloodwork`. A run looks like this:
 
-```
-Missed: the tests still pass with this bug
-  src/cart.ts:11:10  cents >= FREE_SHIPPING_FROM  ->  cents > FREE_SHIPPING_FROM
+```diff
+  Your tests still pass with these bugs in
 
-85% caught: 12 of 14 bugs. 2 missed, 0 not covered, 0 undecided, 0.3 s
+  src/cart.ts:11
+- cents >= FREE_SHIPPING_FROM
++ cents > FREE_SHIPPING_FROM
+
+  src/cart.ts   ■■■■■■■■■■■■□□   12 of 14
+
+  85% caught   12 of 14 bugs   2 missed   0.3 s
 ```
 
 It read `cart.ts`, changed `>=` to `>`, and every test still passed. So no test orders exactly enough for free shipping. Try it yourself in [`example/`](example).
@@ -36,6 +41,8 @@ bloodwork mutate src/cart.ts    # plant bugs in one file or folder
 bloodwork mutate src/cart.ts#total,shipping   # only in these functions
 bloodwork --json                # a report for other programs
 ```
+
+At a terminal you get color, the line of code that failed, and a line that shows how far the run is. Files, CI and coding agents (Claude Code, Codex, Cursor, Gemini and others) get short plain text. `NO_COLOR=1` gives you the plain text too.
 
 A forgotten `.only` fails when `CI` is set, because it hides the other tests.
 
@@ -101,7 +108,7 @@ From any language, run `bloodwork --json` or `bloodwork mutate --json` and read 
 From Blood, add the package and call it. [`src/api.blood`](src/api.blood) is the whole API:
 
 ```sh
-blood pkg add github:cesarh1094/bloodwork@v0.3.3 --caps Fs,Process,Clock,Stdio,Scheduler
+blood pkg add github:cesarh1094/bloodwork@v0.4.0 --caps Fs,Process,Clock,Stdio,Scheduler
 ```
 
 `--caps` lets it read files and start Node. Blood packages may do neither unless you say so.
@@ -165,7 +172,7 @@ node same-javascript.cjs ../example/src/cart.ts  # JavaScript, against TypeScrip
 
 GitHub runs all of this on every push, on macOS and Linux.
 
-To release, change the version in `package.blood`, `src/main.blood`, `npm/package.json` and above, and push a tag like `v0.3.3`. GitHub builds and tries the package, and uploads it to npm. Nobody can install it until a maintainer approves it there. Approve only a release you started.
+To release, change the version in `package.blood`, `src/main.blood`, `npm/package.json` and above, and push a tag like `v0.4.0`. GitHub builds and tries the package, and uploads it to npm. Nobody can install it until a maintainer approves it there. Approve only a release you started.
 
 ## Credit
 

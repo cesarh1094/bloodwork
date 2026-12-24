@@ -74,6 +74,12 @@ jobs:
           bloodwork > "$RUNNER_TEMP/crash.txt" && exit 1 || [ $? = 1 ]
           grep "kills Node" "$RUNNER_TEMP/crash.txt"
           grep "Node was stopped by signal 6" "$RUNNER_TEMP/crash.txt"
+      - name: Every test is counted once, and a failing cleanup hides nothing
+        working-directory: self/counts
+        run: |
+          bloodwork counts > "$RUNNER_TEMP/counts.txt" && exit 1 || [ $? = 1 ]
+          grep "the cleanup failed too" "$RUNNER_TEMP/counts.txt"
+          grep "^2 passed, 3 failed, 0 skipped" "$RUNNER_TEMP/counts.txt"
       - name: A config that picks no test file
         working-directory: self/none
         run: bloodwork && exit 1 || [ $? = 2 ]
@@ -118,6 +124,15 @@ jobs:
       - name: Same JavaScript as TypeScript
         working-directory: checks
         run: node same-javascript.cjs ../example/src/*.ts ../self/src/*.ts ../self/vitest/src/{bank,checks,clock,config,focus,order,shop,spies,timers}*.ts
+      - name: Pretty for a person at a terminal, plain for agents and CI
+        working-directory: example
+        run: |
+          at_terminal() { script -qec "env -u CI TERM=xterm $1 ../build/bloodwork" /dev/null; }
+          at_terminal "" | grep -F $'\e[32m'
+          for sign in AI_AGENT=codex CODEX_THREAD_ID=1 CLAUDECODE=1 GEMINI_CLI=1 CI=true NO_COLOR=1; do
+            at_terminal "$sign" | grep -F $'\e[' && exit 1 || true
+            at_terminal "$sign" | grep "^4 passed, 0 failed, 0 skipped"
+          done
       - name: Random broken files never crash the parser
         env:
           BLOOD_TEST_TIMEOUT_MS: 120000

@@ -1,0 +1,73 @@
+namespace bloodwork.results
+
+@derive(Copy, Eq)
+pub enum Ending { Passed, Failed, Skipped, NotRun }
+
+pub struct Tested {
+    pub name: str
+    pub ending: Ending
+    /// Why it failed.
+    pub message: str
+    pub us: u64
+}
+
+/// What one test file did, without bugs in it.
+pub struct FirstRun {
+    pub tests: Vec<Tested>
+    /// What went wrong outside a test: while loading, in a hook, or because Node stopped.
+    pub problems: Vec<bloodwork.Failure>
+    /// Which tests reach which bugs. None when Node was not asked or did not say.
+    pub covers: Option<Vec<bloodwork.host.Cover>>
+    pub load_us: u64
+    pub run_us: u64
+    /// Why the first try failed, when a later one decided.
+    pub retried: str
+}
+
+pub fn FirstRun.new(retried: str) -> FirstRun { FirstRun { tests: [], problems: [], covers: .None, load_us: 0, run_us: 0, retried: retried.clone() } }
+
+pub fn FirstRun.blame(mut r: FirstRun, name: str, message: str) { r.problems.push(bloodwork.Failure { name: name.clone(), message: message.clone() }) }
+
+/// The tests Node found. Those that are on have not run yet.
+pub fn FirstRun.found(mut r: FirstRun, tests: Vec<bloodwork.host.Listed>) {
+    r.tests = [Tested { name: t.name.clone(), ending: if t.on { .NotRun } else { .Skipped }, message: "", us: 0 } for t in tests]
+}
+
+pub fn FirstRun.ended(mut r: FirstRun, e: bloodwork.host.Ended) {
+    if e.index >= r.tests.len() { return }
+    r.tests[e.index].us = e.us
+    r.tests[e.index].message = e.message.clone()
+    r.tests[e.index].ending = match e.how {
+        .Passed => .Passed
+        .Failed => .Failed
+        .Left => .Skipped
+    }
+}
+
+/// Node stopped, during this test if it is known.
+pub fn FirstRun.stopped(mut r: FirstRun, at: Option<u64>, outside: str, why: str) {
+    if at is .Some(index) && index < r.tests.len() {
+        r.tests[index].ending = .Failed
+        r.tests[index].message = why.clone()
+    } else {
+        r.blame(outside, why)
+    }
+}
+
+fn count(r: FirstRun, ending: Ending) -> u64 { [t.us for t in r.tests if t.ending == ending].len() }
+
+pub fn FirstRun.passed(r: FirstRun) -> u64 { count(r, .Passed) }
+
+pub fn FirstRun.skipped(r: FirstRun) -> u64 { count(r, .Skipped) }
+
+/// The tests that failed, then everything that went wrong around them.
+pub fn FirstRun.failures(r: FirstRun) -> Vec<bloodwork.Failure> {
+    let all = [bloodwork.Failure { name: t.name.clone(), message: t.message.clone() } for t in r.tests if t.ending == .Failed]
+    for p in r.problems { all.push(bloodwork.Failure { name: p.name.clone(), message: p.message.clone() }) }
+    all
+}
+
+pub fn FirstRun.is_sound(r: FirstRun) -> bool { r.problems.is_empty() && count(r, .Failed) == 0 }
+
+/// Every failure in one text, with this between a name and its message.
+pub fn FirstRun.explained(r: FirstRun, between: str) -> str { std.text.join(["${f.name}$between${f.message}" for f in r.failures()], between) }

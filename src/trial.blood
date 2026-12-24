@@ -3,8 +3,7 @@ namespace bloodwork.trial
 const GRACE_MS: u64 = 10_000
 const LIMIT_MS: u64 = 20_000
 const HITS_FACTOR: u64 = 100
-/// The name of a failure that is about the whole file.
-pub const LOADING: str = "loading the file"
+const LOADING: str = "loading the file"
 const RUNNING: str = "running the file"
 const MAX_MEMORY: u64 = 2_500_000_000
 
@@ -148,57 +147,42 @@ pub fn group(mut h: bloodwork.host.Host, mut c: Case) -> Option<Outcome> needs {
     .Some(fresh(mut h, c, c.on))
 }
 
-pub struct Report {
-    pub failures: Vec<str>
-    pub names: Vec<str>
-    pub times: Vec<bloodwork.host.Time>
-    pub covers: Vec<bloodwork.host.Cover>
-    pub load_us: u64
-    pub run_us: u64
-    pub skipped: u64
-    /// Why the first try failed, when a later one decided.
-    pub retried: str
-}
-
 /// Loads a file and runs all its tests. A failure is repeated in a new process, and only that result counts.
-pub fn first(mut h: bloodwork.host.Host, file: u64, path: str, cover: bool, tries: u64) -> Report needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
-    let report = Report { failures: [], names: [], times: [], covers: [], load_us: 0, run_us: 0, skipped: 0, retried: "" }
+pub fn first(mut h: bloodwork.host.Host, file: u64, path: str, cover: bool, tries: u64) -> bloodwork.results.FirstRun needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let run = bloodwork.results.FirstRun.new("")
     for attempt in 0..tries {
-        let before = if attempt > 0 { std.text.join(report.failures, "\n  ") } else { "" }
-        if attempt > 0 { restart(mut h) }
-        report = Report { failures: [], names: [], times: [], covers: [], load_us: 0, run_us: 0, skipped: 0, retried: before }
+        if attempt > 0 {
+            run = bloodwork.results.FirstRun.new(run.explained("\n  "))
+            restart(mut h)
+        }
         let loaded = bloodwork.host.ask(mut h, bloodwork.host.Command { op: "load", file: path.clone(), report: true }, 120_000_000_000)
         let .Some(l) = loaded else {
-            report.failures = [LOADING, h.why.clone()]
+            run.blame(LOADING, h.why)
             continue
         }
         if l.failed {
-            report.failures = [LOADING, l.message.clone()]
+            run.blame(LOADING, l.message)
             continue
         }
+        run.found(l.tests)
         let ran = bloodwork.host.ask(mut h, bloodwork.host.Command { op: "run", report: true }, 610_000_000_000)
         let .Some(r) = ran else {
-            let name = if h.at is .Some(index) && index < l.names.len() { l.names[index].clone() } else { RUNNING }
-            report.failures = [name, "${h.why}. The other tests of this file have no result"]
+            run.stopped(h.at, RUNNING, "${h.why}. The other tests of this file have no result")
             continue
         }
-        report.names = l.names.clone()
-        report.times = r.times.clone()
-        report.load_us = l.us
-        report.run_us = r.us
-        report.skipped = r.skipped
-        report.failures = r.failures.clone()
-        if r.failed {
-            if report.failures.is_empty() { report.failures = [r.name.clone(), r.message.clone()] }
-            continue
-        }
+        for e in r.ended { run.ended(e) }
+        for p in r.problems { run.blame(p.name, p.message) }
+        run.load_us = l.us
+        run.run_us = r.us
+        if !run.is_sound() { continue }
         h.loaded = .Some(file)
         h.stale = l.rss > MAX_MEMORY
         if cover {
-            if bloodwork.host.ask(mut h, bloodwork.host.Command { op: "coverage" }, 60_000_000_000) is .Some(seen) { report.covers = seen.mutants.clone() }
+            let .Some(seen) = bloodwork.host.ask(mut h, bloodwork.host.Command { op: "coverage" }, 60_000_000_000) else { continue }
+            run.covers = .Some(seen.mutants.clone())
         }
         if l.rss > MAX_MEMORY { restart(mut h) }
         break
     }
-    report
+    run
 }

@@ -8,7 +8,7 @@ enum Effect { Unreached, Passes, Fails, Hangs }
 
 /// How a test file behaves without bugs, or when it is loaded again.
 @derive(Copy, Eq)
-enum Health { Fine, FailsFirst, FailsAgain }
+enum Health { Fine, FailsFirst, FailsAgain, Silent }
 
 struct World {
     health: Vec<Health>
@@ -18,23 +18,22 @@ struct World {
 fn invented(mut t: std.Tape) -> World {
     let w = World { health: [], effects: [] }
     for _file in 0..t.uint_span(1, 5) {
-        w.health.push(match t.pick(6) { 0 => .FailsFirst, 1 => .FailsAgain, _ => .Fine })
+        w.health.push(match t.pick(8) { 0 => .FailsFirst, 1 => .FailsAgain, 2 => .Silent, _ => .Fine })
         w.effects.push([match t.pick(8) { 0 | 1 | 2 => .Unreached, 3 => .Fails, 4 => .Hangs, _ => .Passes } for _bug in 0..BUGS])
     }
     w
 }
 
-fn first_report(w: World, file: u64, mut t: std.Tape) -> bloodwork.trial.Report {
-    bloodwork.trial.Report {
-        failures: if w.health[file] == .FailsFirst { ["it fails"] } else { [] }
-        names: []
-        times: [bloodwork.host.Time { index: 0, us: t.uint_span(0, 1000) }]
-        covers: [bloodwork.host.Cover { id, hits: 1, loading: t.bool(), hooked: t.bool(), tests: [0] } for id in 0..BUGS if w.effects[file][id] != .Unreached]
-        load_us: t.uint_span(0, 1000)
-        run_us: t.uint_span(0, 1000)
-        skipped: 0
-        retried: ""
+fn first_run(w: World, file: u64, mut t: std.Tape) -> bloodwork.results.FirstRun {
+    let run = bloodwork.results.FirstRun.new("")
+    run.found([bloodwork.host.Listed { name: "it", on: true }])
+    run.ended(bloodwork.host.Ended { index: 0, how: if w.health[file] == .FailsFirst { .Failed } else { .Passed }, us: t.uint_span(0, 1000), message: "" })
+    run.load_us = t.uint_span(0, 1000)
+    run.run_us = t.uint_span(0, 1000)
+    if w.health[file] is .Fine | .FailsAgain {
+        run.covers = .Some([bloodwork.host.Cover { id, hits: 1, loading: t.bool(), hooked: t.bool(), tests: [0] } for id in 0..BUGS if w.effects[file][id] != .Unreached])
     }
+    run
 }
 
 fn why(file: u64) -> bloodwork.trial.Failure { bloodwork.trial.Failure { index: 0, name: "test of file$file", message: "" } }
@@ -66,7 +65,7 @@ fn played(w: World, mut t: std.Tape) -> Option<State> {
     for _turn in 0..5000u64 {
         let at = t.pick(3)
         match std.mem.replace(mut held[at], .Wait) {
-            .First(file) => s.ran(file, first_report(w, file, mut t))
+            .First(file) => s.ran(file, first_run(w, file, mut t))
             .Try { file, covers } => {
                 let c = s.case_of(file, covers)
                 if covers.len() == 1 { s.tried(c, covers, alone(w, c)) } else { s.tried_together(c, covers, together(w, c, mut t)) }
@@ -85,11 +84,12 @@ fn played(w: World, mut t: std.Tape) -> Option<State> {
 
 fn check_verdicts(w: World, s: State) {
     let found = s.verdicts()
+    let silent = w.health.contains(.Silent)
     let broken = [b.path.clone() for b in s.broken()]
     assert found.len() == BUGS
     for id in 0..BUGS {
         let f = found[id]
-        let reaching = [i for i in 0..w.health.len() if w.effects[i][id] != .Unreached]
+        let reaching = [i for i in 0..w.health.len() if w.effects[i][id] != .Unreached && w.health[i] is .Fine | .FailsAgain]
         let sound = [i for i in reaching if w.health[i] == .Fine]
         let catching = [i for i in sound if w.effects[i][id] != .Passes]
         if !catching.is_empty() {
@@ -99,14 +99,14 @@ fn check_verdicts(w: World, s: State) {
             })
             continue
         }
-        let want: bloodwork.Verdict = if !sound.is_empty() { .Missed } else if !reaching.is_empty() { .Undecided } else { .NotCovered }
+        let want: bloodwork.Verdict = if !sound.is_empty() { .Missed } else if silent || !reaching.is_empty() { .Undecided } else { .NotCovered }
         assert f.verdict == want
         assert f.testFile == ""
         for i in reaching { assert w.health[i] == .Fine || broken.contains("file$i") }
     }
     for i in 0..w.health.len() {
         if w.health[i] == .Fine { assert !broken.contains("file$i") }
-        if w.health[i] == .FailsFirst { assert broken.contains("file$i") }
+        if w.health[i] is .FailsFirst | .Silent { assert broken.contains("file$i") }
     }
 }
 

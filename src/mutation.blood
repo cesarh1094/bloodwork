@@ -2,8 +2,8 @@ namespace bloodwork.mutation
 
 fn first_run(state: std.sync.Mutex<bloodwork.plan.State>, mut h: bloodwork.host.Host, file: u64, keep: bool) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
     let path = state.with { mut s => s.path(file) }
-    let report = bloodwork.trial.first(mut h, file, path, true, if keep { 3 } else { 2 })
-    state.with { mut s => s.ran(file, report) }
+    let run = bloodwork.trial.first(mut h, file, path, true, if keep { 3 } else { 2 })
+    state.with { mut s => s.ran(file, run) }
 }
 
 fn try_mutants(state: std.sync.Mutex<bloodwork.plan.State>, mut h: bloodwork.host.Host, file: u64, covers: Vec<u64>) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
@@ -90,7 +90,7 @@ fn lay_out(w: bloodwork.workshop.Workshop, garden: bloodwork.plant.Garden, start
 }
 
 /// Tells someone who waits how far the run is.
-fn watch(state: std.sync.Mutex<bloodwork.plan.State>) needs { std.sys.Stdio, std.sys.Clock } {
+fn watch(state: std.sync.Mutex<bloodwork.plan.State>, live: bool) needs { std.sys.Stdio, std.sys.Clock } {
     let shown = ""
     let beats: u64 = 0
     let done = false
@@ -98,13 +98,14 @@ fn watch(state: std.sync.Mutex<bloodwork.plan.State>) needs { std.sys.Stdio, std
         let now = shown.clone()
         state.with { mut s =>
             done = s.is_done()
-            if beats % 30 == 0 { now = s.progress() }
+            if live { now = bloodwork.pretty.planting(s.progress()) } else if beats % 30 == 0 { now = bloodwork.show.progress(s.progress()) }
         }
-        if now != shown { std.sys.Stdio.eprintln(now) }
+        if now != shown { if live { bloodwork.pretty.redraw(now) } else { std.sys.Stdio.eprintln(now) } }
         shown = now
         beats += 1
-        if !done { std.time.sleep(std.time.millis(100)) }
+        if !done { std.time.sleep(std.time.millis(if live { 20 } else { 100 })) }
     }
+    if live { bloodwork.pretty.redraw("") }
 }
 
 pub fn all(o: bloodwork.Options) -> bloodwork.MutationReport needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, bloodwork.Problem } {
@@ -127,7 +128,7 @@ pub fn all(o: bloodwork.Options) -> bloodwork.MutationReport needs { std.sys.Pro
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for i in 1..=w.workers { tasks.push_linear(fork { work(state, setup, o.settings.keepHooks, i) }) }
-        if o.progress { tasks.push_linear(fork { watch(state) }) }
+        if o.progress { tasks.push_linear(fork { watch(state, o.live) }) }
         Vec.drain_with(move tasks) { move task => std.tasks.Task.join_ok(move task) }
     }
     report(std.sync.Mutex.into_inner(move state), garden, (std.sys.Clock.now() - started) / 1_000_000)

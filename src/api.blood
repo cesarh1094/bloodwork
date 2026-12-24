@@ -12,6 +12,8 @@ pub struct Options {
     pub settings: bloodwork.settings.Settings = bloodwork.settings.Settings {}
     /// Prints how far a long run is.
     pub progress: bool = false
+    /// Prints that as one line that changes in place, for a terminal.
+    pub live: bool = false
 }
 
 @derive(std.Json)

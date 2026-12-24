@@ -1,0 +1,13 @@
+namespace bloodwork.results
+
+test "a failing cleanup hides neither the tests that passed nor the one that failed" {
+    let run = FirstRun.new("")
+    run.found([bloodwork.host.Listed { name: "", on: true }, bloodwork.host.Listed { name: "loading the file", on: true }, bloodwork.host.Listed { name: "off", on: false }])
+    run.ended(bloodwork.host.Ended { index: 0, how: .Passed, us: 5, message: "" })
+    run.ended(bloodwork.host.Ended { index: 1, how: .Failed, us: 5, message: "oops" })
+    run.blame("afterAll", "cleanup")
+    assert run.passed() == 1
+    assert run.skipped() == 1
+    assert !run.is_sound()
+    assert run.explained(": ") == "loading the file: oops: afterAll: cleanup"
+}
