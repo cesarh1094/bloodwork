@@ -1,0 +1,6 @@
+{
+  "name": "bloodwork-self-hangs",
+  "private": true,
+  "description": "Some planted bugs make this loop run forever.",
+  "jest": { "testMatch": ["**/*.check.ts"] }
+}

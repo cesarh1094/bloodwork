@@ -68,7 +68,7 @@ fn handle(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Clock, std.sys.
     let first = args.get(0) ?? ""
     match first {
         "--help" | "-h" | "help" => std.sys.Stdio.write_out(HELP)?
-        "--version" | "-V" => std.sys.Stdio.write_out("0.4.1\n")?
+        "--version" | "-V" => std.sys.Stdio.write_out("0.4.2\n")?
         "js" => for file in args.slice(1, args.len()) { bloodwork.serving.translated(file)? }
         "plant" => std.sys.Stdio.write_out(std.json.encode(bloodwork.plant.everywhere(bloodwork.targets.read(args.slice(1, args.len()))?)?))?
         _ => {

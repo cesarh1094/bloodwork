@@ -80,6 +80,13 @@ jobs:
           bloodwork counts > "$RUNNER_TEMP/counts.txt" && exit 1 || [ $? = 1 ]
           grep "the cleanup failed too" "$RUNNER_TEMP/counts.txt"
           grep "^2 passed, 3 failed, 0 skipped" "$RUNNER_TEMP/counts.txt"
+      - name: A bug that makes a test run forever is caught, without a long wait
+        working-directory: self/hangs
+        run: |
+          SECONDS=0
+          bloodwork mutate --workers 1 --json > "$RUNNER_TEMP/hangs.json"
+          grep -q TimedOut "$RUNNER_TEMP/hangs.json"
+          [ $SECONDS -lt 40 ]
       - name: A config that picks no test file
         working-directory: self/none
         run: bloodwork && exit 1 || [ $? = 2 ]

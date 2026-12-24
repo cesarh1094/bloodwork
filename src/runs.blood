@@ -1,8 +1,8 @@
 /// Running the tests of one file, again and again, in a Node process of its own.
 namespace bloodwork.runs
 
-const GRACE_MS: u64 = 10_000
-const LIMIT_MS: u64 = 20_000
+const GRACE_MS: u64 = 1_000
+const LIMIT_MS: u64 = 4_000
 const HITS_FACTOR: u64 = 100
 const MAX_MEMORY: u64 = 2_500_000_000
 const LOADING: str = "loading the file"
