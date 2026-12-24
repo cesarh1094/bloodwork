@@ -36,19 +36,19 @@ fn first_run(w: World, file: u64, mut t: std.Tape) -> bloodwork.results.FirstRun
     run
 }
 
-fn why(file: u64) -> bloodwork.trial.Failure { bloodwork.trial.Failure { index: 0, name: "test of file$file", message: "" } }
+fn why(file: u64) -> bloodwork.runs.Failure { bloodwork.runs.Failure { index: 0, name: "test of file$file", message: "" } }
 
-fn alone(w: World, c: bloodwork.trial.Case) -> bloodwork.trial.Verdict {
+fn alone(w: World, c: bloodwork.runs.Case) -> bloodwork.trial.Verdict {
     if w.health[c.file] == .FailsAgain { return .Broken }
     match w.effects[c.file][c.on[0]] {
         .Fails => .Killed(why(c.file))
         .Hangs => .Timeout
-        _ => .Survived { flaky: false }
+        _ => .Survived
     }
 }
 
 /// One bug can keep another from being reached, so only some of a group act.
-fn together(w: World, c: bloodwork.trial.Case, mut t: std.Tape) -> Option<bloodwork.trial.Outcome> {
+fn together(w: World, c: bloodwork.runs.Case, mut t: std.Tape) -> Option<bloodwork.runs.Outcome> {
     if w.health[c.file] == .FailsAgain { return .None }
     let reached = [id for id in c.on if t.bool()]
     let seen = [w.effects[c.file][id] for id in reached]

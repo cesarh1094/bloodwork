@@ -1,0 +1,131 @@
+namespace bloodwork.trial
+
+@derive(Copy, Eq)
+enum Effect { Passes, Fails, Hangs }
+
+/// A test file that exists only here, with the habits that make real ones hard to judge.
+struct Pretend {
+    effect: Effect
+    /// The lightest way to load it after which it passes again: 0 its own code, 1 packages too, 2 a new process, 3 nothing helps.
+    needs_clean: u64
+    /// It passes twice without being loaded again.
+    repeats: bool
+    /// It fails in a hook, not in a test.
+    outside: bool
+    /// The run that fails for no reason, counted from here.
+    slip: Option<u64>
+    /// How many runs one process survives. After that it fails until a new one starts.
+    lasts: u64
+    left: u64
+    /// Another file is still loaded, and its tests pass.
+    other: bool
+    used: bool
+    new_process: bool
+}
+
+fn depth(c: bloodwork.plan.Clean) -> u64 {
+    match c {
+        .Vendor => 1
+        .Process => 2
+        _ => 0
+    }
+}
+
+fn failed(p: Pretend) -> bloodwork.runs.Outcome { .Failed(bloodwork.runs.Failure { index: if p.outside { -1 } else { 0 }, name: "it", message: "" }) }
+
+fn Pretend.run(mut p: Pretend, on: Vec<u64>, clean: bool) -> bloodwork.runs.Outcome {
+    let slips = p.slip is .Some(0)
+    p.slip = if p.slip is .Some(n) && n > 0 { .Some(n - 1) } else { .None }
+    p.used = true
+    let worn = p.left == 0
+    p.left = p.left - std.num.min(p.left, 1)
+    if slips || worn || !clean { return failed(p) }
+    if on.is_empty() || p.effect == .Passes { return .Passed { hits: on.len(), reached: on.clone() } }
+    if p.effect == .Hangs { .TimedOut } else { failed(p) }
+}
+
+fn kept(move p: Pretend) -> std.sync.Mutex<Pretend> { std.sync.Mutex.new(move p) }
+
+layer bloodwork.runs.Runs.Pretended(move p: Pretend): bloodwork.runs.Runs {
+    let held: std.sync.Mutex<Pretend> = kept(move p)
+    fn first(file: u64, path: str, cover: bool, retried: str) -> bloodwork.results.FirstRun {
+        held.with { mut p =>
+            let run = bloodwork.results.FirstRun.new(retried)
+            if !(p.run([], true) is .Passed { .. }) { run.blame(path, "slipped") }
+            if cover { run.covers = .Some([]) }
+            run
+        }
+    }
+    fn open(c: bloodwork.runs.Case) -> bool {
+        held.with { mut p =>
+            p.other = false
+            p.used = false
+            true
+        }
+    }
+    fn again(c: bloodwork.runs.Case, on: Vec<u64>, tests: Vec<u64>) -> bloodwork.runs.Outcome {
+        held.with { mut p =>
+            if p.other { return .Passed { hits: 1, reached: [] } }
+            p.run(on, p.repeats || !p.used)
+        }
+    }
+    fn fresh(c: bloodwork.runs.Case, on: Vec<u64>) -> bloodwork.runs.Outcome {
+        held.with { mut p =>
+            let clean = p.needs_clean <= depth(c.clean) || (p.needs_clean == 2 && p.new_process)
+            if p.new_process || c.clean is .Process { p.left = p.lasts }
+            p.new_process = false
+            p.run(on, clean)
+        }
+    }
+    fn doubt(what: bloodwork.runs.Doubt) { held.with { mut p => p.new_process = p.new_process || what == .Process } }
+}
+
+fn invented(mut t: std.Tape, slip: Option<u64>, lasts: u64) -> Pretend {
+    let effect: Effect = match t.pick(3) { 0 => .Passes, 1 => .Fails, _ => .Hangs }
+    Pretend { effect, needs_clean: t.pick(4), repeats: t.bool(), outside: t.bool(), slip, lasts, left: lasts, other: true, used: false, new_process: false }
+}
+
+fn case_for(mut t: std.Tape) -> bloodwork.runs.Case {
+    bloodwork.runs.Case { file: 0, path: "a.test.ts", on: [7], tests: [0], hits: 1, reloads: t.bool(), run_us: 1, load_us: 1, keep: t.bool(), clean: .Unchecked, reuse: .InPlace }
+}
+
+test "a bug gets the verdict it deserves, however hard its test file is to run twice" (seed: u64) {
+    let t = std.tape.fresh_biased(seed)
+    for _run in 0..200u64 {
+        let p = invented(mut t, .None, std.u64.MAX)
+        let effect = p.effect
+        let needed = p.needs_clean
+        let c = case_for(mut t)
+        let verdict: Verdict = .Broken
+        provide { bloodwork.runs.Runs.Pretended(move p) } { verdict = one(mut c) }
+        match verdict {
+            .Killed(_) => assert effect == .Fails
+            .Survived => assert effect == .Passes
+            .Timeout => assert effect == .Hangs
+            .Broken => assert needed == 3
+        }
+        if !(c.clean is .Unchecked | .Broken) { assert depth(c.clean) == needed }
+    }
+}
+
+test "a test that fails once for no reason, or that wears out, never counts as a catch" (seed: u64) {
+    let t = std.tape.fresh_biased(seed)
+    for _run in 0..200u64 {
+        let p = if t.bool() { invented(mut t, .Some(t.pick(6)), std.u64.MAX) } else { invented(mut t, .None, 1 + t.pick(8)) }
+        let effect = p.effect
+        let c = case_for(mut t)
+        let verdict: Verdict = .Broken
+        provide { bloodwork.runs.Runs.Pretended(move p) } { verdict = one(mut c) }
+        if verdict is .Killed(_) { assert effect == .Fails }
+    }
+}
+
+test "a file that slips once passes on the next try, and says why it was repeated" {
+    let t = std.tape.fresh_biased(1)
+    let p = invented(mut t, .Some(0), 9)
+    provide { bloodwork.runs.Runs.Pretended(move p) } {
+        let run = first(0, "a.test.ts", true, 2)
+        assert run.is_sound()
+        assert run.retried == "a.test.ts\n  slipped"
+    }
+}

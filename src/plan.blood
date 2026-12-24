@@ -209,12 +209,12 @@ pub fn State.ran(mut s: State, file: u64, run: bloodwork.results.FirstRun) {
 }
 
 /// What `trial` needs to try these mutants.
-pub fn State.case_of(s: State, file: u64, covers: Vec<u64>) -> bloodwork.trial.Case {
+pub fn State.case_of(s: State, file: u64, covers: Vec<u64>) -> bloodwork.runs.Case {
     let f = s.files[file]
     let hits: u64 = 0
     for c in covers { hits += f.covers[c].hits }
     let first = f.covers[covers[0]]
-    bloodwork.trial.Case {
+    bloodwork.runs.Case {
         file
         path: f.path.clone()
         on: [f.covers[c].id for c in covers]
@@ -236,9 +236,9 @@ fn note(mut s: State, id: u64, verdict: bloodwork.Verdict, r#test: str, testFile
 }
 
 /// Takes in what one mutant did.
-pub fn State.tried(mut s: State, c: bloodwork.trial.Case, covers: Vec<u64>, verdict: bloodwork.trial.Verdict) {
+pub fn State.tried(mut s: State, c: bloodwork.runs.Case, covers: Vec<u64>, verdict: bloodwork.trial.Verdict) {
     match verdict {
-        .Survived { .. } => note(mut s, c.on[0], .Missed, "", "")
+        .Survived => note(mut s, c.on[0], .Missed, "", "")
         .Killed(why) => note(mut s, c.on[0], .Caught, why.name, c.path)
         .Timeout => note(mut s, c.on[0], .TimedOut, "", c.path)
         .Broken => s.files[c.file].broken = AGAIN
@@ -249,7 +249,7 @@ pub fn State.tried(mut s: State, c: bloodwork.trial.Case, covers: Vec<u64>, verd
 }
 
 /// Takes in what several mutants did together. Only those that ran and broke nothing are decided, and the others go back in smaller groups.
-pub fn State.tried_together(mut s: State, c: bloodwork.trial.Case, covers: Vec<u64>, outcome: Option<bloodwork.trial.Outcome>) {
+pub fn State.tried_together(mut s: State, c: bloodwork.runs.Case, covers: Vec<u64>, outcome: Option<bloodwork.runs.Outcome>) {
     match outcome {
         .None => s.files[c.file].broken = AGAIN
         .Some(.Passed { reached, .. }) => {

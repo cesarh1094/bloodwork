@@ -25,12 +25,11 @@ fn remember(files: Vec<bloodwork.TestFile>) needs { std.sys.Fs } fails { std.sys
     bloodwork.translate.save(TIMES, std.json.encode([Seen { path: f.path.clone(), us: f.ms * 1000 } for f in files]))?
 }
 
-fn work(queue: std.sync.Mutex<Queue>, setup: str, number: u64) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
-    let h = bloodwork.host.Host.new(setup, number)
+fn work(queue: std.sync.Mutex<Queue>) needs { bloodwork.runs.Runs } {
     loop {
         let path = queue.with { mut q => q.waiting.pop() ?? "" }
         if path.is_empty() { break }
-        let run = bloodwork.trial.first(mut h, 0, path, false, 2)
+        let run = bloodwork.trial.first(0, path, false, 2)
         queue.with { mut q => q.files.push(bloodwork.TestFile {
             path: path.clone()
             ms: (run.load_us + run.run_us) / 1000
@@ -40,7 +39,6 @@ fn work(queue: std.sync.Mutex<Queue>, setup: str, number: u64) needs { std.sys.P
             retried: if run.is_sound() { run.retried.clone() } else { "" }
         }) }
     }
-    bloodwork.host.finish(move h)
 }
 
 /// Tells someone who waits how far the run is.
@@ -97,7 +95,7 @@ pub fn all(o: bloodwork.Options) -> bloodwork.TestReport needs { std.sys.Process
     let queue = std.sync.Mutex.new(Queue { waiting: tests, files: [] })
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for i in 1..=count { tasks.push_linear(fork { work(queue, setup, i) }) }
+        for i in 1..=count { tasks.push_linear(fork { provide { bloodwork.runs.Runs.Node(setup, i) } { work(queue) } }) }
         if o.live { tasks.push_linear(fork { watch(queue, total) }) }
         Vec.drain_with(move tasks) { move task => std.tasks.Task.join_ok(move task) }
     }

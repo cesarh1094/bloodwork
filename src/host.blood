@@ -87,8 +87,6 @@ pub struct Reply {
 
 /// One Node process that loads test files and runs the tests it is told to.
 pub linear struct Host {
-    pub loaded: Option<u64>
-    pub stale: bool
     /// Why the last command got no answer.
     pub why: str
     /// The test that runs, when Node says so.
@@ -103,8 +101,6 @@ pub linear struct Host {
 /// `setup` is the path of the note `Workshop.note` left.
 pub fn Host.new(setup: str, number: u64) -> Host {
     Host {
-        loaded: .None
-        stale: false
         why: ""
         at: .None
         worn: false
@@ -177,23 +173,18 @@ fn examine(mut h: Host) needs { std.sys.Fs } {
     h.why = reason(exit ?? .Unknown, words)
 }
 
-pub fn stop(mut h: Host) needs { std.sys.Process, std.sys.Fs } {
+fn stop(mut h: Host) needs { std.sys.Process, std.sys.Fs } {
     while !h.live.is_empty_linear() {
         try { std.sys.IoChild.abort(h.live.pop_linear()?) } catch { NotFound { .. } => {} }
         try { std.sys.Fs.remove(last_words(h))? } catch { std.sys.IoError { .. } => {} }
     }
     h.inbox.clear()
-    h.loaded = .None
-    h.stale = false
     h.worn = false
 }
 
 /// Sends one command. None means the process hung or died; it is stopped, and the next call starts another.
 pub fn ask(mut h: Host, command: Command, timeout_ns: u64) -> Option<Reply> needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
-    if h.worn && command.op == "load" {
-        let _closed = ask(mut h, Command { op: "close" }, 30_000_000_000)
-        stop(mut h)
-    }
+    if h.worn && command.op == "load" { restart(mut h) }
     h.why = ""
     h.at = .None
     if h.live.is_empty_linear() {
@@ -235,12 +226,16 @@ pub fn ask(mut h: Host, command: Command, timeout_ns: u64) -> Option<Reply> need
     reply
 }
 
-/// Closes what the tests left open, then ends the process.
-pub fn finish(move h: Host) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+/// Ends the process after it closed what the tests left open. The next command starts another.
+pub fn restart(mut h: Host) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
     if !h.live.is_empty_linear() {
-        let _reply = ask(mut h, Command { op: "close" }, 30_000_000_000)
+        let _closed = ask(mut h, Command { op: "close" }, 30_000_000_000)
     }
     stop(mut h)
+}
+
+pub fn finish(move h: Host) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    restart(mut h)
     let Host { live, .. } = move h
     Vec.drain_with(move live) { move child => std.sys.IoChild.abort(move child) }
 }

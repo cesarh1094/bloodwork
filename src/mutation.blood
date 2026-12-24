@@ -1,24 +1,23 @@
 namespace bloodwork.mutation
 
-fn first_run(state: std.sync.Mutex<bloodwork.plan.State>, mut h: bloodwork.host.Host, file: u64, keep: bool) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+fn first_run(state: std.sync.Mutex<bloodwork.plan.State>, file: u64, keep: bool) needs { bloodwork.runs.Runs } {
     let path = state.with { mut s => s.path(file) }
-    let run = bloodwork.trial.first(mut h, file, path, true, if keep { 3 } else { 2 })
+    let run = bloodwork.trial.first(file, path, true, if keep { 3 } else { 2 })
     state.with { mut s => s.ran(file, run) }
 }
 
-fn try_mutants(state: std.sync.Mutex<bloodwork.plan.State>, mut h: bloodwork.host.Host, file: u64, covers: Vec<u64>) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+fn try_mutants(state: std.sync.Mutex<bloodwork.plan.State>, file: u64, covers: Vec<u64>) needs { bloodwork.runs.Runs } {
     let c = state.with { mut s => s.case_of(file, covers) }
     if covers.len() == 1 {
-        let verdict = bloodwork.trial.one(mut h, mut c)
+        let verdict = bloodwork.trial.one(mut c)
         state.with { mut s => s.tried(c, covers, verdict) }
     } else {
-        let outcome = bloodwork.trial.group(mut h, mut c)
+        let outcome = bloodwork.trial.group(mut c)
         state.with { mut s => s.tried_together(c, covers, outcome) }
     }
 }
 
-fn work(state: std.sync.Mutex<bloodwork.plan.State>, setup: str, keep: bool, number: u64) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
-    let h = bloodwork.host.Host.new(setup, number)
+fn work(state: std.sync.Mutex<bloodwork.plan.State>, keep: bool) needs { bloodwork.runs.Runs, std.sys.Clock } {
     let current: Option<u64> = .None
     loop {
         let task: bloodwork.plan.Task = .Wait
@@ -26,11 +25,10 @@ fn work(state: std.sync.Mutex<bloodwork.plan.State>, setup: str, keep: bool, num
         match task {
             .Done => break
             .Wait => std.time.sleep(std.time.millis(5))
-            .First(file) => first_run(state, mut h, file, keep)
-            .Try { file, covers } => try_mutants(state, mut h, file, covers)
+            .First(file) => first_run(state, file, keep)
+            .Try { file, covers } => try_mutants(state, file, covers)
         }
     }
-    bloodwork.host.finish(move h)
 }
 
 fn count(mutants: Vec<bloodwork.Mutant>, wanted: Vec<bloodwork.Verdict>) -> u64 { [m.id.len() for m in mutants if wanted.contains(m.verdict)].len() }
@@ -127,7 +125,7 @@ pub fn all(o: bloodwork.Options) -> bloodwork.MutationReport needs { std.sys.Pro
     let state = std.sync.Mutex.new(bloodwork.plan.State.new(files, garden.mutants.len(), o.settings.keepHooks))
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for i in 1..=w.workers { tasks.push_linear(fork { work(state, setup, o.settings.keepHooks, i) }) }
+        for i in 1..=w.workers { tasks.push_linear(fork { provide { bloodwork.runs.Runs.Node(setup, i) } { work(state, o.settings.keepHooks) } }) }
         if o.progress { tasks.push_linear(fork { watch(state, o.live) }) }
         Vec.drain_with(move tasks) { move task => std.tasks.Task.join_ok(move task) }
     }
