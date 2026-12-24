@@ -65,7 +65,7 @@ it('charges the total', async () => {
 
 Nothing to switch on. A file that imports `vitest` gets Vitest's rules, any other file gets Jest's. Without imports, a project with `vitest` and no `jest` in its `package.json` gets Vitest's.
 
-Importing `fast-check` works too, without installing it:
+Importing `fast-check` or `@fast-check/vitest` works too, without installing it:
 
 ```ts
 import fc from 'fast-check';
@@ -140,7 +140,7 @@ Tests are JavaScript, so something has to run them: a small helper (`helper/*.cj
 ## Limits
 
 - TypeScript on Node only. No browser, no JSX, no `.js` or `.mts` test files.
-- Not supported: decorators, `namespace` with values in it, `fc.chain`. You get a clear message, not a wrong result.
+- Not supported: decorators, `namespace` with values in it, and the rarer parts of fast-check, like `fc.letrec` and `fc.commands`. You get a clear message, not a wrong result.
 - Snapshots work in Vitest tests only, and are compared, never written. Let Vitest write them.
 - `__mocks__` folders work only with an explicit `jest.mock()`.
 - From a Vitest or Jest config, not used: `projects`, `globalSetup`, presets, plugins, and aliases with a pattern harder than `^@/(.*)$`.
@@ -166,6 +166,7 @@ blood run tools/embed.blood   # after a change in helper/
 cd checks && npm ci
 node same-expect.cjs                    # matchers, against Jest
 node same-vitest.cjs ../self/vitest     # every test, against Vitest
+npx vitest run --root .                 # matchers and fake timers, against Vitest
 node same-bugs.cjs ../example/src/cart.ts        # planted bugs, against Stryker
 node same-javascript.cjs ../example/src/cart.ts  # JavaScript, against TypeScript
 ```

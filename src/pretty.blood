@@ -168,7 +168,7 @@ fn shares(parts: Vec<u64>, cells: u64) -> Vec<u64> {
     let used = out.fold(0, { (a: u64, b: u64) -> u64 => a + b })
     let largest: u64 = 0
     for i in 0..parts.len() { if parts[i] > parts[largest] { largest = i } }
-    out[largest] = out[largest] + cells - std.num.min(cells, used)
+    out[largest] = out[largest] + cells - used
     out
 }
 

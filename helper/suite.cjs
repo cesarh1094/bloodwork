@@ -134,6 +134,7 @@ function createRunner({ defaultTimeout, onExpire, beforeTest = () => undefined }
     let timer;
     const own = step.timeout ?? defaultTimeout();
     const left = limit.at - now();
+    const outer = interrupt;
     const stopped = new Promise((_, reject) => {
       interrupt = reject;
       timer = realSetTimeout(async () => {
@@ -151,7 +152,7 @@ function createRunner({ defaultTimeout, onExpire, beforeTest = () => undefined }
           })
         : step.run();
     return Promise.race([work(), stopped]).finally(() => {
-      interrupt = undefined;
+      interrupt = outer;
       realClearTimeout(timer);
     });
   }

@@ -75,6 +75,29 @@ test "types with conditions go" {
     assert !out.contains("extends") && out.contains("const a = 1")
 }
 
+test "a condition may ask more of what it infers" {
+    let out = js("type A<B> = B extends C<infer D extends E> ? D : B extends infer F extends G ? F : never;\ntype H<I> = I extends [infer J extends K ? 1 : 2] ? J : I;\nconst a = 1;")?
+    assert !out.contains("infer") && out.contains("const a = 1")
+}
+
+test "a function type inside a condition may give a condition" {
+    assert js("type A<B, C> = (<D>() => D extends B ? 1 : 2) extends <D>() => D extends C ? 1 : 2 ? true : false;\nconst a = 1;")?.contains("const a = 1")
+}
+
+test "bits can be shifted in place" {
+    let source = "a <<= 1; b >>= 2; c >>>= d >> 3; if (e >= 1 && f > 2) { for (; g; h >>= 1) {} }"
+    assert js(source)?.contains(source)
+}
+
+test "a function type in brackets is no arrow" {
+    assert js("const a = <T>(): ((\n  b: T,\n) => T[]) =>\n  c(b);\nconst d = (e): (F | G) => e;")?.contains("c(b)")
+}
+
+test "a call may start with a generic function type" {
+    let out = js("const a = b.fn<<T>(x: T) => T>(c());\nconst d = e << (f) << 2;\nlet g: H<<T>(x: T) => T> = 1;")?
+    assert out.contains("b.fn(c())") && out.contains("e << (f) << 2") && out.contains("let g = 1")
+}
+
 test "only what waits outside functions makes a file wait" {
     assert !js("async function a() { await b; }\nclass C { async d() { await b; } }")?.contains("yield")
     let out = js("const a = await import('b')\nexport const c = await a\n")?

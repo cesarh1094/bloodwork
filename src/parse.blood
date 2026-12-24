@@ -6,10 +6,14 @@ pub struct Reader {
     priv at: u64
     priv tree: bloodwork.tree.Tree
     priv no_in: bool
+    /// Inside the `C` of `A extends C ? D : E`, a question mark belongs to that `A`.
+    priv no_condition: bool
+    /// The place of a `<<` whose first half is read.
+    priv halved: u64
 }
 
 const NONE: u64 = bloodwork.tree.NONE
-const ASSIGNS: [str; 13] = ["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "&&=", "||=", "??=", "**="]
+const ASSIGNS: [str; 16] = ["<<=", ">>=", ">>>=", "=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "&&=", "||=", "??=", "**="]
 const MODIFIERS: [str; 13] = ["public", "private", "protected", "static", "readonly", "abstract", "override", "declare", "async", "get", "set", "accessor", "export"]
 const ERASED: [str; 7] = ["public", "private", "protected", "readonly", "abstract", "override", "declare"]
 const FIELD_WORDS: [str; 5] = ["public", "private", "protected", "readonly", "override"]
@@ -20,7 +24,20 @@ fn Reader.now(r: Reader) -> bloodwork.tokens.Token { r.peek(0) }
 
 fn Reader.at_end(r: Reader) -> bool { r.now().kind is .End }
 
-fn Reader.peek(r: Reader, ahead: u64) -> bloodwork.tokens.Token { r.tokens[std.num.min(r.at + ahead, r.tokens.len() - 1)] }
+fn Reader.peek(r: Reader, ahead: u64) -> bloodwork.tokens.Token {
+    let at = std.num.min(r.at + ahead, r.tokens.len() - 1)
+    let t = r.tokens[at]
+    if at == r.halved { t.start += 1 }
+    t
+}
+
+/// Forgets what was read since `at`.
+fn Reader.back(mut r: Reader, at: u64, edits: u64) {
+    r.at = at
+    r.no_condition = false
+    r.halved = NONE
+    r.tree.edits.truncate(edits)
+}
 
 fn Reader.reads(r: Reader, t: bloodwork.tokens.Token, text: str) -> bool {
     !(t.kind is .Text) && r.tree.source[t.start..t.end] == text
@@ -118,7 +135,9 @@ fn Reader.decorators(mut r: Reader) fails { bloodwork.tokens.Refused } {
 
 fn Reader.type_list(mut r: Reader) fails { bloodwork.tokens.Refused } {
     let start = r.start()
-    r.need("<")?
+    if r.sees("<<") { r.halved = r.at } else { r.need("<")? }
+    let no_condition = r.no_condition
+    r.no_condition = false
     while !r.sees(">") {
         let marked = (r.sees("const") || r.sees("in") || r.sees("out")) && r.peek(1).kind is .Word && !r.sees_next(1, "extends")
         if marked { r.at += if r.sees_next(1, "out") && r.peek(2).kind is .Word && !r.sees_next(2, "extends") { 2 } else { 1 } }
@@ -137,26 +156,58 @@ fn Reader.type_list(mut r: Reader) fails { bloodwork.tokens.Refused } {
         if !r.take(",") { break }
     }
     r.need(">")?
+    r.no_condition = no_condition
     r.cut(start)
+}
+
+/// Whether the bracket here opens the parameters of `(a: B) => C`, and not just a type.
+fn Reader.takes_parameters(r: Reader) -> bool {
+    if r.sees_next(1, ")") || r.sees_next(1, "...") { return true }
+    let first = r.peek(1)
+    let after = if r.reads(first, "{") || r.reads(first, "[") { first.mate + 1 } else { r.at + 2 }
+    let next = r.tokens[std.num.min(after, r.tokens.len() - 1)]
+    let only = r.reads(next, ")") && r.reads(r.tokens[std.num.min(after + 1, r.tokens.len() - 1)], "=>")
+    only || r.reads(next, ":") || r.reads(next, ",") || r.reads(next, "?") || r.reads(next, "=")
+}
+
+/// `infer A extends B`, where `extends` may also start a condition about `A`.
+fn Reader.inferred(mut r: Reader) fails { bloodwork.tokens.Refused } {
+    r.at += 2
+    if !r.sees("extends") { return }
+    let from = r.at
+    let edits = r.tree.edits.len()
+    let outer = r.no_condition
+    r.at += 1
+    r.no_condition = true
+    r.whole_type()?
+    if r.sees("?") && !outer { r.back(from, edits) }
+    r.no_condition = outer
 }
 
 fn Reader.simple_type(mut r: Reader) fails { bloodwork.tokens.Refused } {
     let t = r.now()
-    if r.sees("keyof") || r.sees("unique") || r.sees("readonly") || r.sees("infer") || r.sees("asserts") {
+    if r.sees("infer") && r.peek(1).kind is .Word { return r.inferred()? }
+    if r.sees("keyof") || r.sees("unique") || r.sees("readonly") || r.sees("asserts") {
         if !(r.sees_next(1, ">") || r.sees_next(1, ",") || r.sees_next(1, ";") || r.sees_next(1, ")")) {
             r.at += 1
             r.simple_type()?
             return
         }
     }
-    if r.sees("new") || (r.sees("abstract") && r.sees_next(1, "new")) {
+    let made = r.sees("new") || (r.sees("abstract") && r.sees_next(1, "new"))
+    if made {
         while !r.sees("(") && !r.sees("<") && !r.at_end() { r.at += 1 }
     }
-    if r.sees("<") { r.type_list()? }
+    let generic = r.sees("<")
+    if generic { r.type_list()? }
     if r.sees("(") {
+        let called = made || generic || r.takes_parameters()
         r.at = r.now().mate + 1
-        if r.take("=>") {
+        if called && r.take("=>") {
+            let no_condition = r.no_condition
+            r.no_condition = false
             r.returned_type()?
+            r.no_condition = no_condition
             return
         }
     } else if r.sees("[") || r.sees("{") {
@@ -181,7 +232,7 @@ fn Reader.simple_type(mut r: Reader) fails { bloodwork.tokens.Refused } {
             r.at = r.now().mate + 1
         }
         while r.take(".") { r.at += 1 }
-        if r.sees("<") { r.type_list()? }
+        if r.sees("<") || r.sees("<<") { r.type_list()? }
     } else {
         fail r.refuse("a type")
     }
@@ -193,9 +244,12 @@ fn Reader.whole_type(mut r: Reader) fails { bloodwork.tokens.Refused } {
     let _first = r.take("|") || r.take("&")
     r.simple_type()?
     while r.take("|") || r.take("&") { r.simple_type()? }
+    if r.no_condition { return }
     if r.sees("extends") && !r.now().wrapped || (r.sees("extends") && !r.sees_next(1, "{")) {
         r.at += 1
+        r.no_condition = true
         r.whole_type()?
+        r.no_condition = false
         r.need("?")?
         r.whole_type()?
         r.need(":")?
@@ -229,10 +283,7 @@ fn Reader.type_arguments(mut r: Reader) -> bool {
     } catch { bloodwork.tokens.Refused { .. } => false }
     let ends = r.sees(")") || r.sees("]") || r.sees("}") || r.sees(",") || r.sees(";") || r.sees(":") || r.at_end()
     let called = read && (ends || r.sees("(") || (r.now().kind is .Whole | .Head))
-    if !called {
-        r.at = from
-        r.tree.edits.truncate(edits)
-    }
+    if !called { r.back(from, edits) }
     called
 }
 
@@ -277,8 +328,7 @@ fn Reader.generic_arrow(mut r: Reader, at: u64) -> bool {
         let after = r.now().mate + 1
         r.sees("(") && (r.reads(r.tokens[after], "=>") || (r.reads(r.tokens[after], ":") && r.typed_arrow(after)))
     } catch { bloodwork.tokens.Refused { .. } => false }
-    r.at = from
-    r.tree.edits.truncate(edits)
+    r.back(from, edits)
     found
 }
 
@@ -291,8 +341,7 @@ fn Reader.typed_arrow(mut r: Reader, at: u64) -> bool {
         r.maybe_type()?
         r.sees("=>")
     } catch { bloodwork.tokens.Refused { .. } => false }
-    r.at = from
-    r.tree.edits.truncate(edits)
+    r.back(from, edits)
     found
 }
 
@@ -368,9 +417,9 @@ fn Reader.assignment(mut r: Reader) -> u64 fails { bloodwork.tokens.Refused } {
         r.adopt(n, no, .Other)
         return n
     }
-    let op = r.now()
+    let (op, marks) = r.operator()
     if op.kind is .Mark && (bloodwork.tokens.among(r.tree.source[op.start..op.end], ASSIGNS)) {
-        r.at += 1
+        r.at += marks
         if r.reads(op, "=") { r.as_pattern(left) }
         let right = r.assignment()?
         let n = r.make(.Assign, start)
@@ -516,7 +565,7 @@ fn Reader.chain(mut r: Reader) -> u64 fails { bloodwork.tokens.Refused } {
     if r.sees("new") && !r.sees_next(1, ".") {
         r.at += 1
         let target = r.links(r.start(), r.primary()?, false)?
-        if r.sees("<") { let _typed = r.type_arguments() }
+        if r.sees("<") || r.sees("<<") { let _typed = r.type_arguments() }
         let given: Vec<u64> = if r.sees("(") { r.arguments()? } else { [] }
         let n = r.make(.New, start)
         r.adopt(n, target, .Callee)
@@ -531,7 +580,7 @@ fn Reader.links(mut r: Reader, start: u64, base: u64, calls: bool) -> u64 fails 
     loop {
         let link = r.now()
         let maybe = calls && r.take("?.")
-        if r.sees("(") && calls || (r.sees("<") && calls && r.type_arguments() && r.sees("(")) {
+        if r.sees("(") && calls || ((r.sees("<") || r.sees("<<")) && calls && r.type_arguments() && r.sees("(")) {
             let given = r.arguments()?
             let n = r.make(.Call, start)
             if maybe { r.set_mark(n, link) }
@@ -1352,7 +1401,7 @@ fn Reader.statement(mut r: Reader) -> u64 fails { bloodwork.tokens.Refused } {
 }
 
 pub fn read(source: str) -> bloodwork.tree.Tree fails { bloodwork.tokens.Refused } {
-    let r = Reader { tokens: bloodwork.tokens.read(source)?, at: 0, tree: bloodwork.tree.Tree.new(source), no_in: false }
+    let r = Reader { tokens: bloodwork.tokens.read(source)?, at: 0, tree: bloodwork.tree.Tree.new(source), no_in: false, no_condition: false, halved: NONE }
     let kids: Vec<u64> = []
     while !(r.now().kind is .End) { kids.push(r.statement()?) }
     let root = r.make(.Part, 0)

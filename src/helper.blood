@@ -522,6 +522,58 @@ answer().then((found) => {
   process.exit(0);
 });
 "#### },
+        File { name: "draw.cjs", text: r####"const WORDS = 32;
+const BIG = 2 ** 32;
+
+/** Spreads a word over all 32 bits. */
+function scramble(word) {
+  let mixed = Math.imul(word ^ (word >>> 16), 0x85ebca6b);
+  mixed = Math.imul(mixed ^ (mixed >>> 13), 0xc2b2ae35);
+  return (mixed ^ (mixed >>> 16)) >>> 0;
+}
+
+/** Draws from a shape that is only known while a test runs. `words` come from Blood, and zeros draw the
+ * smallest value, so Blood can still make a failing case smaller. */
+function draw(shape, words, salt = 0) {
+  let at = 0;
+  const next = () => {
+    const word = words[at % WORDS];
+    const turn = at + salt;
+    at += 1;
+    if (word === 0 || turn < WORDS) {
+      return word;
+    }
+    return scramble(word ^ Math.imul(turn, 0x9e3779b1));
+  };
+  const upTo = (most) => {
+    if (most < BIG) {
+      return BigInt(Math.floor((next() / BIG) * (most + 1)));
+    }
+    const wide = (BigInt(next()) << 32n) + BigInt(next());
+    return (wide * (BigInt(most) + 1n)) >> 64n;
+  };
+  const kinds = {
+    whole({ min, max }) {
+      const value = BigInt(Math.max(min, Math.min(max, 0))) + upTo(max - min);
+      return Number(value > max ? value - BigInt(max) + BigInt(min) - 1n : value);
+    },
+    flag: () => upTo(1) === 1n,
+    pick: ({ count }) => Number(upTo(count - 1)),
+    same: () => 0,
+    list: ({ min, max, of }) =>
+      Array.from({ length: min + Number(upTo(max - min)) }, () => one(of)),
+    all: ({ of }) => of.map(one),
+    one({ of }) {
+      const choice = Number(upTo(of.length - 1));
+      return [choice, one(of[choice])];
+    }
+  };
+  const one = (part) => kinds[part.kind](part);
+  return one(shape);
+}
+
+module.exports = { WORDS, draw, scramble };
+"#### },
         File { name: "each.cjs", text: r####"const { format, inspect } = require('node:util');
 
 const PLACEHOLDER = /%[sdifjoOp]/;
@@ -741,7 +793,7 @@ const types = (a, b) =>
 const holes = (a, b) =>
   Array.isArray(a) &&
   Array.isArray(b) &&
-  Object.keys(a).join() !== Object.keys(b).join()
+  (a.length !== b.length || Object.keys(a).join() !== Object.keys(b).join())
     ? false
     : undefined;
 
@@ -1336,7 +1388,7 @@ module.exports = function watch(objects) {
         Object.getOwnPropertyDescriptor(object, key)
       ])
     );
-  const isSame = (a, b) => a?.value === b?.value && a?.get === b?.get;
+  const isSame = (a, b) => b && a.value === b.value && a.get === b.get;
   const kept = new Map(objects.map((object) => [object, all(object)]));
   return {
     /** Runs `load`, and keeps the properties it makes. */
@@ -1375,6 +1427,10 @@ module.exports = function watch(objects) {
     }
   };
 };
+
+const KINDS = [Object, Function, Array, String, Number, Boolean, Symbol, BigInt, Date, RegExp, Error, Promise, Map, Set, WeakMap, WeakSet, URL, ArrayBuffer, Buffer, Uint8Array];
+/** What every file shares. A bug can leave something on Object.prototype. */
+module.exports.BUILT_INS = [Math, JSON, Reflect, ...KINDS, ...KINDS.map((kind) => kind.prototype)];
 "#### },
         File { name: "globs.cjs", text: r####"const CLOSERS = { '(': ')', '{': '}' };
 
@@ -1547,7 +1603,7 @@ globalThis.__cov = (...ids) => {
 let running;
 /** What `fc.configureGlobal` was given. */
 const shared = {};
-const world = watch([globalThis, expect, added, shared]);
+const world = watch([globalThis, expect, added, shared, ...watch.BUILT_INS]);
 const modules = createModules({
   world,
   root,
@@ -1774,6 +1830,7 @@ const commands = {
     const ended = [];
     const problems = [];
     let startedTest;
+    const builtIns = command.on.length ? watch(watch.BUILT_INS) : undefined;
     const started = now();
     const failure = await runner.runBlock(suite.top, {
       bail: !command.report,
@@ -1816,6 +1873,7 @@ const commands = {
         }
       }
     });
+    builtIns?.reset();
     return outcome(failure, {
       us: micros(started),
       expired: limit.expired,
@@ -2045,7 +2103,9 @@ module.exports = function createLoader({ root, js, planted, changed, blood }) {
   };
 };
 "#### },
-        File { name: "mocks.cjs", text: r####"let restores = new Set();
+        File { name: "mocks.cjs", text: r####"'use strict';
+
+let restores = new Set();
 let configs = new WeakMap();
 let states = new WeakMap();
 let order = 0;
@@ -2315,6 +2375,7 @@ const fs = require('node:fs');
 const { basename, dirname, isAbsolute, join, parse } = require('node:path');
 const { Pending, settled } = require('./interop.cjs');
 const mocker = require('./mocks.cjs');
+const createPropertyTests = require('./prop.cjs');
 const strict = require('./strict.cjs');
 const timers = require('./timers.cjs');
 
@@ -2526,6 +2587,10 @@ module.exports = function createModules({
       }
       if (!own && request === 'vitest') {
         return vitestFor(parent).exports;
+      }
+      if (!own && request === '@fast-check/vitest') {
+        const { test } = vitestFor(parent).exports;
+        return createPropertyTests(builtIn['fast-check'], test, vitest.again);
       }
       if (!own && builtIn[request]) {
         return builtIn[request];
@@ -2806,13 +2871,61 @@ module.exports = function guardNetwork(allowed) {
   };
 };
 "#### },
+        File { name: "prop.cjs", text: r####"const MORE = ['concurrent', 'skip', 'only', 'todo', 'fails'];
+const CHOICES = ['skipIf', 'runIf'];
+
+/** What `@fast-check/vitest` gives: the tests of Vitest, with `prop` on each of them. */
+module.exports = function createPropertyTests(fc, test, again) {
+  const prop = (register) => (parts, params) => (name, check, timeout) =>
+    register(
+      name,
+      async () => {
+        let runs = 0;
+        const run = async (...args) => {
+          runs += 1;
+          if (runs > 1) {
+            await again();
+          }
+          return check(...args);
+        };
+        if (Array.isArray(parts)) {
+          return fc.assert(fc.asyncProperty(...parts, run), params);
+        }
+        const examples = params?.examples?.map((example) => [example]);
+        return fc.assert(fc.asyncProperty(fc.record(parts), run), {
+          ...params,
+          ...(examples && { examples })
+        });
+      },
+      timeout
+    );
+  const withProp = (register) =>
+    new Proxy(register, {
+      get(target, key) {
+        if (key === 'prop') {
+          return prop(target);
+        }
+        const value = Reflect.get(target, key);
+        if (CHOICES.includes(key)) {
+          return (...args) => withProp(value(...args));
+        }
+        return MORE.includes(key) ? withProp(value) : value;
+      }
+    });
+  const all = withProp(test);
+  return { __esModule: true, fc, test: all, it: all };
+};
+"#### },
         File { name: "properties.cjs", text: r####"const { spawnSync } = require('node:child_process');
 const { inspect } = require('node:util');
+const { WORDS, draw, scramble } = require('./draw.cjs');
 const strict = require('./strict.cjs');
 
 const SHRINK_TRIES = 256;
 /** A filter runs here, not in Blood, so each filtered value comes with spares. */
 const SPARES = 24;
+/** More cases than this are made again when they are needed again. */
+const MOST_KEPT = 10_000;
 const SKIPPED = new Error('This case does not count');
 const UNFIT = new Error(`A filter refused ${SPARES} values in a row`);
 
@@ -2827,6 +2940,11 @@ const arbitrary = (shape, build) => ({
   shape,
   build,
   map: (change) => arbitrary(shape, (raw) => change(build(raw))),
+  chain: (change) =>
+    all([{ shape, build }, words()]).map(([value, drawn]) => {
+      const next = change(value);
+      return next.build(draw(next.shape, drawn));
+    }),
   filter: (keep) =>
     arbitrary({ kind: 'list', min: SPARES, max: SPARES, of: shape }, (raw) => {
       for (const each of raw) {
@@ -2915,6 +3033,7 @@ function unique(
 }
 
 const WORD = 0xffffffff;
+const words = () => listOf(whole(0, WORD), WORDS, WORDS);
 function bigInt(first, second) {
   const { min = -(2n ** 255n), max = 2n ** 255n - 1n } =
     typeof first === 'bigint' ? { min: first, max: second } : first ?? {};
@@ -2931,6 +3050,39 @@ const text = ({ minLength: min = 0, maxLength: max = min + 10 } = {}) =>
   listOf(whole(...PRINTABLE), min, max).map((codes) =>
     String.fromCharCode(...codes)
   );
+/** The same arguments always give the same answer. */
+const functionOf = (of) =>
+  words().map((drawn) => {
+    const known = new Map();
+    return (...args) => {
+      const key = inspect(args, { depth: Infinity, maxArrayLength: Infinity });
+      if (!known.has(key)) {
+        const salt = [...key].reduce(
+          (sum, letter) => scramble(sum + letter.codePointAt(0) + 1),
+          WORDS
+        );
+        known.set(key, of.build(draw(of.shape, drawn, salt)));
+      }
+      return known.get(key);
+    };
+  });
+/** Any plain value, with lists and objects up to two deep. */
+const anything = (options) => {
+  if (options) {
+    throw new Error('bloodwork does not support options for fc.anything');
+  }
+  const { constantFrom, boolean, integer, double, dictionary } = generators;
+  const plain = [
+    constantFrom(null, undefined, 0, '', false),
+    boolean(),
+    integer(),
+    double(),
+    text()
+  ];
+  const around = (of) =>
+    oneOf([...plain, listOf(of, 0, 5), dictionary(text(), of, { maxKeys: 5 })]);
+  return around(around(oneOf(plain)));
+};
 const option = (of, { nil = null, freq = 5 } = {}) =>
   oneOf([generators.constant(nil), ...Array(freq).fill(of)]);
 
@@ -2952,7 +3104,10 @@ const generators = {
       selector: ([name]) => name
     }).map(Object.fromEntries),
   integer: ({ min = -0x80000000, max = 0x7fffffff } = {}) => whole(min, max),
-  nat: (max = 0x7fffffff) => whole(0, max),
+  nat: (given) =>
+    whole(0, (typeof given === 'number' ? given : given?.max) ?? 0x7fffffff),
+  func: functionOf,
+  anything,
   boolean: () => arbitrary({ kind: 'flag' }, (raw) => raw),
   constant: (value) => arbitrary({ kind: 'same' }, () => value),
   constantFrom: (...values) =>
@@ -3002,9 +3157,13 @@ module.exports = function createProperties({ blood, shared, shrinks, explore }) 
     return stdout.trimEnd().split('\n');
   };
   const casesFor = (shape, seed, count) => {
+    const make = () => ask('cases', { shape, seed, count, verdicts: '' });
+    if (count > MOST_KEPT) {
+      return make();
+    }
     const key = `${seed} ${count} ${shape}`;
     if (!made.has(key)) {
-      made.set(key, ask('cases', { shape, seed, count, verdicts: '' }));
+      made.set(key, make());
     }
     return made.get(key);
   };
@@ -3343,7 +3502,9 @@ module.exports = function createSnapshots({ root, runningTest, partly }) {
   };
 };
 "#### },
-        File { name: "spies.cjs", text: r####"/** Mock functions as Vitest has them. `mocks.cjs` holds the ones Jest has. */
+        File { name: "spies.cjs", text: r####"'use strict';
+
+/** Mock functions as Vitest has them. `mocks.cjs` holds the ones Jest has. */
 const isMockFunction = (value) =>
   typeof value === 'function' && value._isMockFunction === true;
 const has = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
@@ -3878,6 +4039,7 @@ function createRunner({ defaultTimeout, onExpire, beforeTest = () => undefined }
     let timer;
     const own = step.timeout ?? defaultTimeout();
     const left = limit.at - now();
+    const outer = interrupt;
     const stopped = new Promise((_, reject) => {
       interrupt = reject;
       timer = realSetTimeout(async () => {
@@ -3895,7 +4057,7 @@ function createRunner({ defaultTimeout, onExpire, beforeTest = () => undefined }
           })
         : step.run();
     return Promise.race([work(), stopped]).finally(() => {
-      interrupt = undefined;
+      interrupt = outer;
       realClearTimeout(timer);
     });
   }
@@ -4016,6 +4178,10 @@ let now = 0;
 let elapsed = 0;
 let waiting = new Map();
 let nextId = 1;
+/** A timer made while timers run waits at least 1 ms. */
+let moving = false;
+/** How far `setSystemTime` moved the clock, in all. */
+let jumped = 0;
 /** Nothing, only the date, or the timers too. */
 let faking = '';
 
@@ -4040,11 +4206,19 @@ const moveTo = (time) => {
   }
 };
 
-const add = (run, delay, args, every) => {
+const MOST_MS = 2 ** 31 - 1;
+const msOf = (delay) => {
+  const ms = Math.max(0, parseInt(delay, 10) || 0);
+  return ms > MOST_MS ? 1 : ms;
+};
+const add = (run, delay, args, kind = {}) => {
   const id = nextId;
   nextId += 1;
-  const timer = { id, run, args, every, delay: Math.max(0, delay || 0) };
-  timer.at = now + timer.delay;
+  const timer = { id, order: id, run, args, ...kind };
+  const start = () => {
+    timer.at = now + (msOf(delay) || (moving ? 1 : 0));
+  };
+  start();
   waiting.set(id, timer);
   const handle = {
     [Symbol.toPrimitive]: () => id,
@@ -4052,7 +4226,7 @@ const add = (run, delay, args, every) => {
     unref: () => handle,
     hasRef: () => true,
     refresh: () => {
-      timer.at = now + timer.delay;
+      start();
       return handle;
     }
   };
@@ -4062,20 +4236,27 @@ const remove = (handle) => void waiting.delete(Number(handle ?? NaN));
 const fakes = {
   setTimeout: (run, delay, ...args) => add(run, delay, args),
   setInterval: (run, delay, ...args) =>
-    add(run, delay, args, Math.max(1, delay || 0)),
-  setImmediate: (run, ...args) => add(run, 0, args),
+    add(run, delay, args, { every: msOf(delay) }),
+  setImmediate: (run, ...args) => add(run, 0, args, { immediate: true }),
   clearTimeout: remove,
   clearInterval: remove,
   clearImmediate: remove
 };
 
 const soonest = (timers) =>
-  [...timers].sort((a, b) => a.at - b.at || a.id - b.id)[0];
+  [...timers].sort(
+    (a, b) =>
+      a.at - b.at ||
+      Boolean(b.immediate) - Boolean(a.immediate) ||
+      a.order - b.order
+  )[0];
 
 function fire(timer) {
   moveTo(timer.at);
-  if (timer.every) {
+  if (timer.every !== undefined) {
     timer.at = now + timer.every;
+    timer.order = nextId;
+    nextId += 1;
   } else {
     waiting.delete(timer.id);
   }
@@ -4083,16 +4264,35 @@ function fire(timer) {
 }
 
 /** Each way to move time is a list of timers to fire, one at a time, so tests can wait in between. */
-function* until(end) {
-  for (;;) {
-    const next = soonest([...waiting.values()].filter(({ at }) => at <= end));
-    if (!next) {
-      break;
+function* until(time) {
+  const before = jumped;
+  const end = () => time + jumped - before;
+  const next = () =>
+    soonest([...waiting.values()].filter(({ at }) => at <= end()));
+  let failure;
+  moving = true;
+  for (let timer = next(); timer; timer = next()) {
+    try {
+      fire(timer);
+    } catch (error) {
+      failure ??= { error };
     }
-    fire(next);
     yield;
   }
-  moveTo(end);
+  moving = false;
+  moveTo(end());
+  if (failure) {
+    throw failure.error;
+  }
+}
+
+function fireNext() {
+  moving = true;
+  try {
+    fire(soonest(waiting.values()));
+  } finally {
+    moving = false;
+  }
 }
 
 function* everything() {
@@ -4100,30 +4300,14 @@ function* everything() {
     if (runs === MOST_RUNS) {
       throw new Error(`Still timers left after ${MOST_RUNS} runs`);
     }
-    fire(soonest(waiting.values()));
+    fireNext();
     yield;
   }
 }
 
 function* pending() {
-  const known = new Set(waiting.keys());
-  while (known.size) {
-    const next = soonest(
-      [...waiting.values()].filter(({ id }) => known.has(id))
-    );
-    if (!next) {
-      break;
-    }
-    known.delete(next.id);
-    fire(next);
-    yield;
-  }
-}
-
-function* steps(count = 1) {
-  for (let i = 0; i < count && waiting.size; i += 1) {
-    fire(soonest(waiting.values()));
-    yield;
+  if (waiting.size) {
+    yield* until(Math.max(...[...waiting.values()].map(({ at }) => at)));
   }
 }
 
@@ -4170,6 +4354,7 @@ function useFakeTimers({ now: start = RealDate.now(), doNotFake = [] } = {}) {
   now = Number(start);
   elapsed = 0;
   waiting = new Map();
+  moving = false;
   for (const name of NAMES) {
     globalThis[name] = doNotFake.includes(name) ? real[name] : fakes[name];
   }
@@ -4181,6 +4366,7 @@ function useFakeTimers({ now: start = RealDate.now(), doNotFake = [] } = {}) {
 function setSystemTime(value = RealDate.now()) {
   const moved = Number(value) - now;
   now += moved;
+  jumped += moved;
   for (const timer of waiting.values()) {
     timer.at += moved;
   }
@@ -4188,11 +4374,20 @@ function setSystemTime(value = RealDate.now()) {
 
 const byTime = (ms) => until(now + ms);
 
-/** Vitest also runs what is due at the same moment. */
+/** The next timer, and what is due at the same moment. */
 function* nextMoment(count = 1) {
   for (let i = 0; i < count && waiting.size; i += 1) {
-    yield* steps();
+    fireNext();
+    yield;
     yield* until(now);
+  }
+}
+/** Vitest waits only once, after the first timer. */
+function* vitestMoment() {
+  if (waiting.size) {
+    fireNext();
+    yield;
+    atOnce(until)(now);
   }
 }
 const needsFakes = (work) => (...args) => {
@@ -4205,7 +4400,7 @@ const needsFakes = (work) => (...args) => {
 };
 const moves = {
   advanceTimersByTime: byTime,
-  advanceTimersToNextTimer: nextMoment,
+  advanceTimersToNextTimer: vitestMoment,
   runAllTimers: everything,
   runOnlyPendingTimers: pending
 };
@@ -4217,14 +4412,14 @@ module.exports = {
     useRealTimers,
     setSystemTime,
     advanceTimersByTime: atOnce(byTime),
-    advanceTimersToNextTimer: atOnce(steps),
+    advanceTimersToNextTimer: atOnce(nextMoment),
     runAllTimers: atOnce(everything),
     runOnlyPendingTimers: atOnce(pending),
     clearAllTimers: () => waiting.clear()
   },
   plain: {
     advanceTimersByTimeAsync: waitingBetween(byTime),
-    advanceTimersToNextTimerAsync: waitingBetween(steps),
+    advanceTimersToNextTimerAsync: waitingBetween(nextMoment),
     runAllTimersAsync: waitingBetween(everything),
     runOnlyPendingTimersAsync: waitingBetween(pending),
     getTimerCount: () => waiting.size,
@@ -4282,8 +4477,19 @@ const missing = (value) => value === null || value === undefined;
 const pause = (ms) => new Promise((done) => realSetTimeout(done, ms));
 const tag = (value) => Object.prototype.toString.call(value).slice(8, -1);
 
-/** Errors, addresses and dates of the new kind, which Vitest compares by more than Jest does. */
+/** What Vitest is stricter about than Jest, and invalid dates, which only Vitest finds equal. */
 function vitestParts(a, b, rules, seen, strictly) {
+  if (Array.isArray(a) && Array.isArray(b) && a.length !== b.length) {
+    return false;
+  }
+  if (a instanceof Date && b instanceof Date) {
+    return Object.is(Number(a), Number(b));
+  }
+  const lonely = (x, y) =>
+    keysOf(x).some((key) => isLoose(x[key]) && !has(y, key));
+  if (isObject(a) && isObject(b) && (lonely(a, b) || lonely(b, a))) {
+    return false;
+  }
   if (a instanceof URL && b instanceof URL) {
     return a.href === b.href;
   }
@@ -4511,8 +4717,9 @@ module.exports = function createExpect({ root, runningTest }) {
     toContain: contains,
     toContainEqual: (a, b) => Array.from(a).some((item) => equal(item, b)),
     toHaveLength: (a, length) => {
-      need(!missing(a?.length), 'toHaveLength needs a length');
-      return a.length === length;
+      const size = a instanceof Set || a instanceof Map ? a.size : a?.length;
+      need(!missing(size), 'toHaveLength needs a length');
+      return size === length;
     },
     toHaveProperty: (a, path, ...wanted) => {
       need(!missing(a), 'toHaveProperty needs an object');
@@ -5231,14 +5438,32 @@ module.exports = function createVitestSuite({ suite, block, config, checks, setR
     const step = ({ run, timeout }, label) =>
       call({ run: withFixtures(run), timeout }, label);
 
+    const before = async () => {
+      for (const { hooks: own } of blocks) {
+        for (const hook of own.beforeEach) {
+          cleanupOf(await step(hook, 'beforeEach'), (one) => cleanups.push(one));
+        }
+      }
+    };
+    const after = async () => {
+      for (const { hooks: own } of [...blocks].reverse()) {
+        for (const hook of own.afterEach) {
+          await step(hook, 'afterEach');
+        }
+      }
+      for (const run of cleanups.splice(0).reverse()) {
+        await call({ run, timeout: config.hookTimeout }, 'cleanup');
+      }
+    };
+    running.again = async () => {
+      await after();
+      await before();
+    };
+
     const inner = async () => {
       await guard(async () => {
         checks.reset();
-        for (const { hooks: own } of blocks) {
-          for (const hook of own.beforeEach) {
-            cleanupOf(await step(hook, 'beforeEach'), (one) => cleanups.push(one));
-          }
-        }
+        await before();
         await call(
           {
             run: async () => {
@@ -5250,16 +5475,7 @@ module.exports = function createVitestSuite({ suite, block, config, checks, setR
           test.name
         );
       });
-      await guard(async () => {
-        for (const { hooks: own } of [...blocks].reverse()) {
-          for (const hook of own.afterEach) {
-            await step(hook, 'afterEach');
-          }
-        }
-        for (const run of cleanups.reverse()) {
-          await call({ run, timeout: config.hookTimeout }, 'cleanup');
-        }
-      });
+      await guard(after);
       for (const hook of attempt.finished.reverse()) {
         await guard(() => step(hook, 'onTestFinished'));
       }
@@ -5380,6 +5596,8 @@ module.exports = function createVitestSuite({ suite, block, config, checks, setR
         suite.tests = inOrder;
       }
     },
+    /** The hooks between two runs of one test. */
+    again: () => current.again(),
     onTestFinished: (...args) => current.context.onTestFinished(...args),
     onTestFailed: (...args) => current.context.onTestFailed(...args)
   };
@@ -5639,6 +5857,7 @@ function createVitest({ root, suite, fileName, options }) {
     names: { ...tests.names, expect: checks.expect },
     copy: spies.copy,
     finish: tests.finish,
+    again: tests.again,
     viFor,
     /** What `import .. from 'vitest'` gives a file. */
     exportsFor(modules) {

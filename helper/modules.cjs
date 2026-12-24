@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const { basename, dirname, isAbsolute, join, parse } = require('node:path');
 const { Pending, settled } = require('./interop.cjs');
 const mocker = require('./mocks.cjs');
+const createPropertyTests = require('./prop.cjs');
 const strict = require('./strict.cjs');
 const timers = require('./timers.cjs');
 
@@ -214,6 +215,10 @@ module.exports = function createModules({
       }
       if (!own && request === 'vitest') {
         return vitestFor(parent).exports;
+      }
+      if (!own && request === '@fast-check/vitest') {
+        const { test } = vitestFor(parent).exports;
+        return createPropertyTests(builtIn['fast-check'], test, vitest.again);
       }
       if (!own && builtIn[request]) {
         return builtIn[request];

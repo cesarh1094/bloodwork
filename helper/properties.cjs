@@ -1,10 +1,13 @@
 const { spawnSync } = require('node:child_process');
 const { inspect } = require('node:util');
+const { WORDS, draw, scramble } = require('./draw.cjs');
 const strict = require('./strict.cjs');
 
 const SHRINK_TRIES = 256;
 /** A filter runs here, not in Blood, so each filtered value comes with spares. */
 const SPARES = 24;
+/** More cases than this are made again when they are needed again. */
+const MOST_KEPT = 10_000;
 const SKIPPED = new Error('This case does not count');
 const UNFIT = new Error(`A filter refused ${SPARES} values in a row`);
 
@@ -19,6 +22,11 @@ const arbitrary = (shape, build) => ({
   shape,
   build,
   map: (change) => arbitrary(shape, (raw) => change(build(raw))),
+  chain: (change) =>
+    all([{ shape, build }, words()]).map(([value, drawn]) => {
+      const next = change(value);
+      return next.build(draw(next.shape, drawn));
+    }),
   filter: (keep) =>
     arbitrary({ kind: 'list', min: SPARES, max: SPARES, of: shape }, (raw) => {
       for (const each of raw) {
@@ -107,6 +115,7 @@ function unique(
 }
 
 const WORD = 0xffffffff;
+const words = () => listOf(whole(0, WORD), WORDS, WORDS);
 function bigInt(first, second) {
   const { min = -(2n ** 255n), max = 2n ** 255n - 1n } =
     typeof first === 'bigint' ? { min: first, max: second } : first ?? {};
@@ -123,6 +132,39 @@ const text = ({ minLength: min = 0, maxLength: max = min + 10 } = {}) =>
   listOf(whole(...PRINTABLE), min, max).map((codes) =>
     String.fromCharCode(...codes)
   );
+/** The same arguments always give the same answer. */
+const functionOf = (of) =>
+  words().map((drawn) => {
+    const known = new Map();
+    return (...args) => {
+      const key = inspect(args, { depth: Infinity, maxArrayLength: Infinity });
+      if (!known.has(key)) {
+        const salt = [...key].reduce(
+          (sum, letter) => scramble(sum + letter.codePointAt(0) + 1),
+          WORDS
+        );
+        known.set(key, of.build(draw(of.shape, drawn, salt)));
+      }
+      return known.get(key);
+    };
+  });
+/** Any plain value, with lists and objects up to two deep. */
+const anything = (options) => {
+  if (options) {
+    throw new Error('bloodwork does not support options for fc.anything');
+  }
+  const { constantFrom, boolean, integer, double, dictionary } = generators;
+  const plain = [
+    constantFrom(null, undefined, 0, '', false),
+    boolean(),
+    integer(),
+    double(),
+    text()
+  ];
+  const around = (of) =>
+    oneOf([...plain, listOf(of, 0, 5), dictionary(text(), of, { maxKeys: 5 })]);
+  return around(around(oneOf(plain)));
+};
 const option = (of, { nil = null, freq = 5 } = {}) =>
   oneOf([generators.constant(nil), ...Array(freq).fill(of)]);
 
@@ -144,7 +186,10 @@ const generators = {
       selector: ([name]) => name
     }).map(Object.fromEntries),
   integer: ({ min = -0x80000000, max = 0x7fffffff } = {}) => whole(min, max),
-  nat: (max = 0x7fffffff) => whole(0, max),
+  nat: (given) =>
+    whole(0, (typeof given === 'number' ? given : given?.max) ?? 0x7fffffff),
+  func: functionOf,
+  anything,
   boolean: () => arbitrary({ kind: 'flag' }, (raw) => raw),
   constant: (value) => arbitrary({ kind: 'same' }, () => value),
   constantFrom: (...values) =>
@@ -194,9 +239,13 @@ module.exports = function createProperties({ blood, shared, shrinks, explore }) 
     return stdout.trimEnd().split('\n');
   };
   const casesFor = (shape, seed, count) => {
+    const make = () => ask('cases', { shape, seed, count, verdicts: '' });
+    if (count > MOST_KEPT) {
+      return make();
+    }
     const key = `${seed} ${count} ${shape}`;
     if (!made.has(key)) {
-      made.set(key, ask('cases', { shape, seed, count, verdicts: '' }));
+      made.set(key, make());
     }
     return made.get(key);
   };

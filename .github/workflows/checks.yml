@@ -87,6 +87,11 @@ jobs:
           bloodwork mutate --workers 1 --json > "$RUNNER_TEMP/hangs.json"
           grep -q TimedOut "$RUNNER_TEMP/hangs.json"
           [ $SECONDS -lt 40 ]
+      - name: What a planted bug leaves behind never catches another one
+        working-directory: self/leftovers
+        run: |
+          bloodwork mutate --workers 1 > "$RUNNER_TEMP/leftovers.txt" || [ $? = 1 ]
+          grep -E "Object.hasOwn\(value, name\) +-> +true" "$RUNNER_TEMP/leftovers.txt"
       - name: A config that picks no test file
         working-directory: self/none
         run: bloodwork && exit 1 || [ $? = 2 ]
@@ -120,6 +125,9 @@ jobs:
       - name: expect gives the same verdicts as Jest
         working-directory: checks
         run: node same-expect.cjs 200000 1
+      - name: expect and fake timers do the same as in Vitest
+        working-directory: checks
+        run: npx vitest run --root .
       - name: Every test ends the same way in Vitest
         working-directory: checks
         run: |

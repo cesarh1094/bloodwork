@@ -9,8 +9,19 @@ const missing = (value) => value === null || value === undefined;
 const pause = (ms) => new Promise((done) => realSetTimeout(done, ms));
 const tag = (value) => Object.prototype.toString.call(value).slice(8, -1);
 
-/** Errors, addresses and dates of the new kind, which Vitest compares by more than Jest does. */
+/** What Vitest is stricter about than Jest, and invalid dates, which only Vitest finds equal. */
 function vitestParts(a, b, rules, seen, strictly) {
+  if (Array.isArray(a) && Array.isArray(b) && a.length !== b.length) {
+    return false;
+  }
+  if (a instanceof Date && b instanceof Date) {
+    return Object.is(Number(a), Number(b));
+  }
+  const lonely = (x, y) =>
+    keysOf(x).some((key) => isLoose(x[key]) && !has(y, key));
+  if (isObject(a) && isObject(b) && (lonely(a, b) || lonely(b, a))) {
+    return false;
+  }
   if (a instanceof URL && b instanceof URL) {
     return a.href === b.href;
   }
@@ -238,8 +249,9 @@ module.exports = function createExpect({ root, runningTest }) {
     toContain: contains,
     toContainEqual: (a, b) => Array.from(a).some((item) => equal(item, b)),
     toHaveLength: (a, length) => {
-      need(!missing(a?.length), 'toHaveLength needs a length');
-      return a.length === length;
+      const size = a instanceof Set || a instanceof Map ? a.size : a?.length;
+      need(!missing(size), 'toHaveLength needs a length');
+      return size === length;
     },
     toHaveProperty: (a, path, ...wanted) => {
       need(!missing(a), 'toHaveProperty needs an object');

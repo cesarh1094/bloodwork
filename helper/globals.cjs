@@ -10,7 +10,7 @@ module.exports = function watch(objects) {
         Object.getOwnPropertyDescriptor(object, key)
       ])
     );
-  const isSame = (a, b) => a?.value === b?.value && a?.get === b?.get;
+  const isSame = (a, b) => b && a.value === b.value && a.get === b.get;
   const kept = new Map(objects.map((object) => [object, all(object)]));
   return {
     /** Runs `load`, and keeps the properties it makes. */
@@ -49,3 +49,7 @@ module.exports = function watch(objects) {
     }
   };
 };
+
+const KINDS = [Object, Function, Array, String, Number, Boolean, Symbol, BigInt, Date, RegExp, Error, Promise, Map, Set, WeakMap, WeakSet, URL, ArrayBuffer, Buffer, Uint8Array];
+/** What every file shares. A bug can leave something on Object.prototype. */
+module.exports.BUILT_INS = [Math, JSON, Reflect, ...KINDS, ...KINDS.map((kind) => kind.prototype)];

@@ -19,16 +19,32 @@ test "values stay inside their shape" (seed: u64) {
     for i in 0..list.len() { assert (list.at(i)?.at(0)?.as_u64() ?? 9) < 3 }
 }
 
-test "a number that fails from 700 up shrinks to 700" (seed: u64) {
-    let s: Shape = .Whole { min: 0, max: 100000 }
-    let first = std.num.parse_i64(cases(s, seed, 1).trim())?
-    if first >= 700 {
-        let verdicts = ""
-        let next = smaller(s, seed, verdicts, 256)
-        while !next.starts_with("=") {
-            verdicts.push(if std.num.parse_i64(next)? >= 700 { "F" } else { "P" })
-            next = smaller(s, seed, verdicts, 256)
-        }
-        assert next == "=700"
+fn smallest(s: Shape, seed: u64, fails: |i64| -> bool) -> Option<i64> fails { std.Malformed, std.Overflow } {
+    if !fails(std.num.parse_i64(cases(s, seed, 1).trim())?) { return .None }
+    let verdicts = ""
+    let next = smaller(s, seed, verdicts, 256)
+    while !next.starts_with("=") {
+        verdicts.push(if fails(std.num.parse_i64(next)?) { "F" } else { "P" })
+        next = smaller(s, seed, verdicts, 256)
+    }
+    .Some(std.num.parse_i64(next.replace("=", ""))?)
+}
+
+test "a number shrinks to the one closest to zero that still fails" (seed: u64) {
+    let up: Shape = .Whole { min: 0, max: 100000 }
+    assert (smallest(up, seed, { n => n >= 700 })? ?? 700) == 700
+    let around: Shape = .Whole { min: -2147483648, max: 2147483647 }
+    assert (smallest(around, seed, { n => n >= 100 })? ?? 100) == 100
+    assert (smallest(around, seed, { n => n <= -100 })? ?? -100) == -100
+    let under: Shape = .Whole { min: -5000, max: -3 }
+    assert (smallest(under, seed, { n => n <= -40 })? ?? -40) == -40
+}
+
+test "both ends of a range come up" (seed: u64) {
+    let ranges: Vec<(i64, i64)> = [(0, 100000), (-900, 70000), (-9000, -8)]
+    for (min, max) in ranges {
+        let s: Shape = .Whole { min: min, max: max }
+        let all = "\n${cases(s, seed, 2000)}"
+        assert all.contains("\n$min\n") && all.contains("\n$max\n")
     }
 }

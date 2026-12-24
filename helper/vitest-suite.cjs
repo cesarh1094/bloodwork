@@ -318,14 +318,32 @@ module.exports = function createVitestSuite({ suite, block, config, checks, setR
     const step = ({ run, timeout }, label) =>
       call({ run: withFixtures(run), timeout }, label);
 
+    const before = async () => {
+      for (const { hooks: own } of blocks) {
+        for (const hook of own.beforeEach) {
+          cleanupOf(await step(hook, 'beforeEach'), (one) => cleanups.push(one));
+        }
+      }
+    };
+    const after = async () => {
+      for (const { hooks: own } of [...blocks].reverse()) {
+        for (const hook of own.afterEach) {
+          await step(hook, 'afterEach');
+        }
+      }
+      for (const run of cleanups.splice(0).reverse()) {
+        await call({ run, timeout: config.hookTimeout }, 'cleanup');
+      }
+    };
+    running.again = async () => {
+      await after();
+      await before();
+    };
+
     const inner = async () => {
       await guard(async () => {
         checks.reset();
-        for (const { hooks: own } of blocks) {
-          for (const hook of own.beforeEach) {
-            cleanupOf(await step(hook, 'beforeEach'), (one) => cleanups.push(one));
-          }
-        }
+        await before();
         await call(
           {
             run: async () => {
@@ -337,16 +355,7 @@ module.exports = function createVitestSuite({ suite, block, config, checks, setR
           test.name
         );
       });
-      await guard(async () => {
-        for (const { hooks: own } of [...blocks].reverse()) {
-          for (const hook of own.afterEach) {
-            await step(hook, 'afterEach');
-          }
-        }
-        for (const run of cleanups.reverse()) {
-          await call({ run, timeout: config.hookTimeout }, 'cleanup');
-        }
-      });
+      await guard(after);
       for (const hook of attempt.finished.reverse()) {
         await guard(() => step(hook, 'onTestFinished'));
       }
@@ -467,6 +476,8 @@ module.exports = function createVitestSuite({ suite, block, config, checks, setR
         suite.tests = inOrder;
       }
     },
+    /** The hooks between two runs of one test. */
+    again: () => current.again(),
     onTestFinished: (...args) => current.context.onTestFinished(...args),
     onTestFailed: (...args) => current.context.onTestFailed(...args)
   };

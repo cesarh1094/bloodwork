@@ -1,3 +1,5 @@
+'use strict';
+
 /** Mock functions as Vitest has them. `mocks.cjs` holds the ones Jest has. */
 const isMockFunction = (value) =>
   typeof value === 'function' && value._isMockFunction === true;

@@ -96,7 +96,7 @@ globalThis.__cov = (...ids) => {
 let running;
 /** What `fc.configureGlobal` was given. */
 const shared = {};
-const world = watch([globalThis, expect, added, shared]);
+const world = watch([globalThis, expect, added, shared, ...watch.BUILT_INS]);
 const modules = createModules({
   world,
   root,
@@ -323,6 +323,7 @@ const commands = {
     const ended = [];
     const problems = [];
     let startedTest;
+    const builtIns = command.on.length ? watch(watch.BUILT_INS) : undefined;
     const started = now();
     const failure = await runner.runBlock(suite.top, {
       bail: !command.report,
@@ -365,6 +366,7 @@ const commands = {
         }
       }
     });
+    builtIns?.reset();
     return outcome(failure, {
       us: micros(started),
       expired: limit.expired,

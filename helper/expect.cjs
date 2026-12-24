@@ -155,7 +155,7 @@ const types = (a, b) =>
 const holes = (a, b) =>
   Array.isArray(a) &&
   Array.isArray(b) &&
-  Object.keys(a).join() !== Object.keys(b).join()
+  (a.length !== b.length || Object.keys(a).join() !== Object.keys(b).join())
     ? false
     : undefined;
 

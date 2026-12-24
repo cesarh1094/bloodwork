@@ -23,6 +23,25 @@ describe('fake time', () => {
     expect(calls).toEqual(['first', 'second']);
   });
 
+  it('gives a timer made by a timer at least one more millisecond', () => {
+    const calls: string[] = [];
+    setTimeout(() => setTimeout(() => calls.push('inner'), 0), 0);
+    vi.advanceTimersByTime(0);
+    expect(calls).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(calls).toEqual(['inner']);
+  });
+
+  it('fires the rest when one timer throws', () => {
+    const calls: string[] = [];
+    setTimeout(() => {
+      throw new Error('first');
+    }, 1);
+    setTimeout(() => calls.push('second'), 2);
+    expect(() => vi.advanceTimersByTime(5)).toThrow('first');
+    expect(calls).toEqual(['second']);
+  });
+
   it('fakes dates and performance', () => {
     vi.setSystemTime(new Date('2024-02-03T04:05:06Z'));
     expect(new Date().toISOString()).toBe('2024-02-03T04:05:06.000Z');

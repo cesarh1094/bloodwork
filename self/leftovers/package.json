@@ -1,0 +1,6 @@
+{
+  "name": "bloodwork-self-leftovers",
+  "private": true,
+  "description": "A planted bug leaves a key on Object.prototype. The next file must not see it.",
+  "jest": { "testMatch": ["**/*.check.ts"] }
+}

@@ -252,6 +252,7 @@ function createVitest({ root, suite, fileName, options }) {
     names: { ...tests.names, expect: checks.expect },
     copy: spies.copy,
     finish: tests.finish,
+    again: tests.again,
     viFor,
     /** What `import .. from 'vitest'` gives a file. */
     exportsFor(modules) {

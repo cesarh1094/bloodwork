@@ -17,6 +17,10 @@ let now = 0;
 let elapsed = 0;
 let waiting = new Map();
 let nextId = 1;
+/** A timer made while timers run waits at least 1 ms. */
+let moving = false;
+/** How far `setSystemTime` moved the clock, in all. */
+let jumped = 0;
 /** Nothing, only the date, or the timers too. */
 let faking = '';
 
@@ -41,11 +45,19 @@ const moveTo = (time) => {
   }
 };
 
-const add = (run, delay, args, every) => {
+const MOST_MS = 2 ** 31 - 1;
+const msOf = (delay) => {
+  const ms = Math.max(0, parseInt(delay, 10) || 0);
+  return ms > MOST_MS ? 1 : ms;
+};
+const add = (run, delay, args, kind = {}) => {
   const id = nextId;
   nextId += 1;
-  const timer = { id, run, args, every, delay: Math.max(0, delay || 0) };
-  timer.at = now + timer.delay;
+  const timer = { id, order: id, run, args, ...kind };
+  const start = () => {
+    timer.at = now + (msOf(delay) || (moving ? 1 : 0));
+  };
+  start();
   waiting.set(id, timer);
   const handle = {
     [Symbol.toPrimitive]: () => id,
@@ -53,7 +65,7 @@ const add = (run, delay, args, every) => {
     unref: () => handle,
     hasRef: () => true,
     refresh: () => {
-      timer.at = now + timer.delay;
+      start();
       return handle;
     }
   };
@@ -63,20 +75,27 @@ const remove = (handle) => void waiting.delete(Number(handle ?? NaN));
 const fakes = {
   setTimeout: (run, delay, ...args) => add(run, delay, args),
   setInterval: (run, delay, ...args) =>
-    add(run, delay, args, Math.max(1, delay || 0)),
-  setImmediate: (run, ...args) => add(run, 0, args),
+    add(run, delay, args, { every: msOf(delay) }),
+  setImmediate: (run, ...args) => add(run, 0, args, { immediate: true }),
   clearTimeout: remove,
   clearInterval: remove,
   clearImmediate: remove
 };
 
 const soonest = (timers) =>
-  [...timers].sort((a, b) => a.at - b.at || a.id - b.id)[0];
+  [...timers].sort(
+    (a, b) =>
+      a.at - b.at ||
+      Boolean(b.immediate) - Boolean(a.immediate) ||
+      a.order - b.order
+  )[0];
 
 function fire(timer) {
   moveTo(timer.at);
-  if (timer.every) {
+  if (timer.every !== undefined) {
     timer.at = now + timer.every;
+    timer.order = nextId;
+    nextId += 1;
   } else {
     waiting.delete(timer.id);
   }
@@ -84,16 +103,35 @@ function fire(timer) {
 }
 
 /** Each way to move time is a list of timers to fire, one at a time, so tests can wait in between. */
-function* until(end) {
-  for (;;) {
-    const next = soonest([...waiting.values()].filter(({ at }) => at <= end));
-    if (!next) {
-      break;
+function* until(time) {
+  const before = jumped;
+  const end = () => time + jumped - before;
+  const next = () =>
+    soonest([...waiting.values()].filter(({ at }) => at <= end()));
+  let failure;
+  moving = true;
+  for (let timer = next(); timer; timer = next()) {
+    try {
+      fire(timer);
+    } catch (error) {
+      failure ??= { error };
     }
-    fire(next);
     yield;
   }
-  moveTo(end);
+  moving = false;
+  moveTo(end());
+  if (failure) {
+    throw failure.error;
+  }
+}
+
+function fireNext() {
+  moving = true;
+  try {
+    fire(soonest(waiting.values()));
+  } finally {
+    moving = false;
+  }
 }
 
 function* everything() {
@@ -101,30 +139,14 @@ function* everything() {
     if (runs === MOST_RUNS) {
       throw new Error(`Still timers left after ${MOST_RUNS} runs`);
     }
-    fire(soonest(waiting.values()));
+    fireNext();
     yield;
   }
 }
 
 function* pending() {
-  const known = new Set(waiting.keys());
-  while (known.size) {
-    const next = soonest(
-      [...waiting.values()].filter(({ id }) => known.has(id))
-    );
-    if (!next) {
-      break;
-    }
-    known.delete(next.id);
-    fire(next);
-    yield;
-  }
-}
-
-function* steps(count = 1) {
-  for (let i = 0; i < count && waiting.size; i += 1) {
-    fire(soonest(waiting.values()));
-    yield;
+  if (waiting.size) {
+    yield* until(Math.max(...[...waiting.values()].map(({ at }) => at)));
   }
 }
 
@@ -171,6 +193,7 @@ function useFakeTimers({ now: start = RealDate.now(), doNotFake = [] } = {}) {
   now = Number(start);
   elapsed = 0;
   waiting = new Map();
+  moving = false;
   for (const name of NAMES) {
     globalThis[name] = doNotFake.includes(name) ? real[name] : fakes[name];
   }
@@ -182,6 +205,7 @@ function useFakeTimers({ now: start = RealDate.now(), doNotFake = [] } = {}) {
 function setSystemTime(value = RealDate.now()) {
   const moved = Number(value) - now;
   now += moved;
+  jumped += moved;
   for (const timer of waiting.values()) {
     timer.at += moved;
   }
@@ -189,11 +213,20 @@ function setSystemTime(value = RealDate.now()) {
 
 const byTime = (ms) => until(now + ms);
 
-/** Vitest also runs what is due at the same moment. */
+/** The next timer, and what is due at the same moment. */
 function* nextMoment(count = 1) {
   for (let i = 0; i < count && waiting.size; i += 1) {
-    yield* steps();
+    fireNext();
+    yield;
     yield* until(now);
+  }
+}
+/** Vitest waits only once, after the first timer. */
+function* vitestMoment() {
+  if (waiting.size) {
+    fireNext();
+    yield;
+    atOnce(until)(now);
   }
 }
 const needsFakes = (work) => (...args) => {
@@ -206,7 +239,7 @@ const needsFakes = (work) => (...args) => {
 };
 const moves = {
   advanceTimersByTime: byTime,
-  advanceTimersToNextTimer: nextMoment,
+  advanceTimersToNextTimer: vitestMoment,
   runAllTimers: everything,
   runOnlyPendingTimers: pending
 };
@@ -218,14 +251,14 @@ module.exports = {
     useRealTimers,
     setSystemTime,
     advanceTimersByTime: atOnce(byTime),
-    advanceTimersToNextTimer: atOnce(steps),
+    advanceTimersToNextTimer: atOnce(nextMoment),
     runAllTimers: atOnce(everything),
     runOnlyPendingTimers: atOnce(pending),
     clearAllTimers: () => waiting.clear()
   },
   plain: {
     advanceTimersByTimeAsync: waitingBetween(byTime),
-    advanceTimersToNextTimerAsync: waitingBetween(steps),
+    advanceTimersToNextTimerAsync: waitingBetween(nextMoment),
     runAllTimersAsync: waitingBetween(everything),
     runOnlyPendingTimersAsync: waitingBetween(pending),
     getTimerCount: () => waiting.size,

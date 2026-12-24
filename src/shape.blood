@@ -38,10 +38,34 @@ pub fn Shape.from_json(v: std.json.Value) -> Shape fails { NotFound } {
     }
 }
 
+/// A number from `low` up to `high` that shrinks to `low`. One in twelve new ones is at an end, or right beside it.
+fn near_ends(mut t: std.Tape, low: u64, high: u64) -> u64 {
+    let slot = t.at
+    let value = t.uint_span(low, high)
+    if t.mode is .Explore && high - low > 20 && std.rand.Rng.below(mut t.rng, 12) == 0 {
+        let step = std.rand.Rng.below(mut t.rng, 2) * std.rand.Rng.below(mut t.rng, 4)
+        let end = if std.rand.Rng.below(mut t.rng, 2) == 0 { step } else { high - low - step }
+        t.draws[slot] = end
+        return low + end
+    }
+    value
+}
+
+/// Shrinks to the number closest to zero. The sign comes first, so the rest shrinks on its own.
+fn whole_between(mut t: std.Tape, min: i64, max: i64) -> i64 {
+    if min >= 0 { return near_ends(mut t, min.to_u64(), max.to_u64()).to_i64() }
+    let below = (0 - min).to_u64()
+    if max < 0 { return 0 - near_ends(mut t, (0 - max).to_u64(), below).to_i64() }
+    let above = max.to_u64()
+    let share = 1 + (14.0 * below.to_f64() / (below.to_f64() + above.to_f64())).to_u64()
+    if above > 0 && t.pick(16) < 16 - share { return near_ends(mut t, 0, above).to_i64() }
+    0 - near_ends(mut t, 0, below).to_i64()
+}
+
 /// Writes one random value as JSON. A pick is its index, and a choice is `[index, value]`.
 pub fn Shape.draw(s: Shape, mut t: std.Tape, mut out: str) {
     match s {
-        .Whole { min, max } => out.push("${t.int_span(min, max)}")
+        .Whole { min, max } => out.push("${whole_between(mut t, min, max)}")
         .Flag => out.push(if t.bool() { "true" } else { "false" })
         .Pick(count) => out.push("${t.pick(count)}")
         .Same => out.push("0")

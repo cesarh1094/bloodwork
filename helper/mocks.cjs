@@ -1,3 +1,5 @@
+'use strict';
+
 let restores = new Set();
 let configs = new WeakMap();
 let states = new WeakMap();
