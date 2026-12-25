@@ -112,7 +112,7 @@ From any language, run `bloodwork --json` or `bloodwork mutate --json` and read 
 From Blood, add the package and call it. [`src/api.blood`](src/api.blood) is the whole API:
 
 ```sh
-blood pkg add github:cesarh1094/bloodwork@v0.4.2 --caps Fs,Process,Clock,Stdio,Scheduler
+blood pkg add github:cesarh1094/bloodwork@v0.5.0 --caps Fs,Process,Clock,Stdio,Scheduler
 ```
 
 `--caps` lets it read files and start Node. Blood packages may do neither unless you say so.
@@ -191,7 +191,7 @@ node same-as-fresh.cjs                  # a remembered answer is the one it woul
 
 GitHub runs all of this on every push, on macOS and Linux.
 
-To release, change the version in `package.blood`, `src/main.blood`, `npm/package.json` and above, and push a tag like `v0.4.2`. GitHub builds and tries the package, and uploads it to npm. Nobody can install it until a maintainer approves it there. Approve only a release you started.
+To release, change the version in `package.blood`, `src/main.blood`, `npm/package.json` and above, and push a tag like `v0.5.0`. GitHub builds and tries the package, and uploads it to npm. Nobody can install it until a maintainer approves it there. Approve only a release you started.
 
 ## Credit
 
