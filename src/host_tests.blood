@@ -1,8 +1,9 @@
 namespace bloodwork.host
 
 test "says why Node ended" {
-    assert reason(.Signal(6), "\n<--- Last few GCs --->\nFATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory\n") == "Node ran out of memory"
-    assert reason(.Code(1), "node:internal/modules\n  throw err;\n\nError: Cannot find module 'x'\n    at a.js\n") == "Node stopped: Error: Cannot find module 'x'"
-    assert reason(.Signal(9), "") == "Node was stopped by signal 9"
-    assert reason(.Code(3), "") == "Node stopped with exit code 3"
+    assert reason("Node", .Signal(6), "\n<--- Last few GCs --->\nFATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory\n") == "Node ran out of memory"
+    assert reason("Node", .Code(1), "node:internal/modules\n  throw err;\n\nError: Cannot find module 'x'\n    at a.js\n") == "Node stopped: Error: Cannot find module 'x'"
+    assert reason("Deno", .Signal(5), "Fatal JavaScript out of memory: Reached heap limit\n") == "Deno ran out of memory"
+    assert reason("Node", .Signal(9), "") == "Node was stopped by signal 9"
+    assert reason("Node", .Code(3), "") == "Node stopped with exit code 3"
 }

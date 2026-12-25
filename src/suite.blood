@@ -95,7 +95,7 @@ pub fn all(o: bloodwork.Options) -> bloodwork.TestReport needs { std.sys.Process
     let queue = std.sync.Mutex.new(Queue { waiting: tests, files: [] })
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for i in 1..=count { tasks.push_linear(fork { provide { bloodwork.runs.Runs.Node(setup, i) } { work(queue) } }) }
+        for i in 1..=count { tasks.push_linear(fork { provide { bloodwork.runs.Runs.Node(w.settings.runtime, setup, i) } { work(queue) } }) }
         if o.live { tasks.push_linear(fork { watch(queue, total) }) }
         Vec.drain_with(move tasks) { move task => std.tasks.Task.join_ok(move task) }
     }

@@ -52,9 +52,9 @@ pub service Runs {
     fn doubt(what: Doubt);
 }
 
-/// One worker's Node process. It starts with the first run, and `setup` is the path of the note `Workshop.note` left.
-pub layer Runs.Node(setup: str, number: u64): Runs needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
-    let held: std.sync.Mutex<Session> = opened(setup, number)
+/// One worker's process. It starts with the first run, and `setup` is the path of the note `Workshop.note` left.
+pub layer Runs.Node(runtime: str, setup: str, number: u64): Runs needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let held: std.sync.Mutex<Session> = opened(runtime, setup, number)
     defer finish(move held)
     fn first(file: u64, path: str, cover: bool, retried: str) -> bloodwork.results.FirstRun { held.with { mut s => s.first(file, path, cover, retried) } }
     fn open(c: Case) -> bool { held.with { mut s => s.open(c) } }
@@ -71,7 +71,7 @@ linear struct Session {
     stale: bool
 }
 
-fn opened(setup: str, number: u64) -> std.sync.Mutex<Session> { std.sync.Mutex.new(Session { host: bloodwork.host.Host.new(setup, number), loaded: .None, stale: false }) }
+fn opened(runtime: str, setup: str, number: u64) -> std.sync.Mutex<Session> { std.sync.Mutex.new(Session { host: bloodwork.host.Host.new(runtime, setup, number), loaded: .None, stale: false }) }
 
 fn finish(move held: std.sync.Mutex<Session>) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
     let Session { host, .. } = std.sync.Mutex.into_inner(move held)
@@ -98,7 +98,7 @@ fn limit_ms(c: Case) -> u64 { LIMIT_MS + 3 * (c.run_us + c.load_us) / 1000 }
 fn Session.send(mut s: Session, c: Case, command: bloodwork.host.Command) -> Outcome needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
     let hit_limit = command.hitLimit
     match s.ask(command, (limit_ms(c) + GRACE_MS) * 1_000_000) {
-        .None => .TimedOut
+        .None => if s.host.is_full { .Failed(Failure { index: -1, name: RUNNING, message: s.host.why.clone() }) } else { .TimedOut }
         .Some(r) => if r.expired || (hit_limit > 0 && r.hits > hit_limit) {
             s.stale = true
             .TimedOut
@@ -114,7 +114,7 @@ fn Session.send(mut s: Session, c: Case, command: bloodwork.host.Command) -> Out
 fn Session.load(mut s: Session, c: Case, on: Vec<u64>) -> Outcome needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
     if c.clean is .Process && s.loaded is .Some(_) { s.doubt(.Process) }
     let outcome = s.send(c, bloodwork.host.Command { op: "load", file: c.path.clone(), on: on.clone(), hitLimit: c.hits * HITS_FACTOR, vendor: c.clean is .Vendor })
-    if outcome is .Passed { .. } | .Failed(_) {
+    if !s.host.is_full && outcome is .Passed { .. } | .Failed(_) {
         s.loaded = .Some(c.file)
         s.stale = !on.is_empty()
     }
@@ -140,7 +140,9 @@ fn Session.fresh(mut s: Session, c: Case, on: Vec<u64>) -> Outcome needs { std.s
 fn Session.first(mut s: Session, file: u64, path: str, cover: bool, retried: str) -> bloodwork.results.FirstRun needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
     let run = bloodwork.results.FirstRun.new(retried)
     s.stale = true
+    let was_roomy = s.host.roomy
     let loaded = s.ask(bloodwork.host.Command { op: "load", file: path.clone(), report: true }, 120_000_000_000)
+    if s.host.roomy && !was_roomy { return s.first(file, path, cover, retried) }
     let .Some(l) = loaded else {
         run.blame(LOADING, s.host.why)
         return run
@@ -149,8 +151,13 @@ fn Session.first(mut s: Session, file: u64, path: str, cover: bool, retried: str
         run.blame(LOADING, l.message)
         return run
     }
+    if l.tests.is_empty() {
+        run.blame(LOADING, "This file has no tests")
+        return run
+    }
     run.found(l.tests)
     let ran = s.ask(bloodwork.host.Command { op: "run", report: true }, 610_000_000_000)
+    if s.host.roomy && !was_roomy { return s.first(file, path, cover, retried) }
     let .Some(r) = ran else {
         run.stopped(s.host.at, RUNNING, "${s.host.why}. The other tests of this file have no result")
         return run

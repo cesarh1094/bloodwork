@@ -209,7 +209,11 @@ function restoreEnvironment() {
       delete process.env[key];
     }
   }
-  Object.assign(process.env, environment);
+  for (const [key, value] of Object.entries(environment)) {
+    if (process.env[key] !== value) {
+      process.env[key] = value;
+    }
+  }
 }
 
 function activate({ on, hitLimit }) {
@@ -271,6 +275,9 @@ const commands = {
     modules.reset({ vendor: command.vendor });
     restoreEnvironment();
     world.reset();
+    if (command.report && file) {
+      loader.forget(join(root, file));
+    }
     file = command.file;
     activate(command);
     planted.test = undefined;

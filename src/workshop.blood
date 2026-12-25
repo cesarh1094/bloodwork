@@ -1,7 +1,6 @@
 namespace bloodwork.workshop
 
 const MOST_WORKERS: u64 = 8
-const OLDEST_NODE: u64 = 18
 
 /// Everything a run needs on disk before Node starts.
 pub struct Workshop {
@@ -33,23 +32,25 @@ struct Found {
     options: str
 }
 
-/// Asks Node about this machine and about the project's own test config.
-fn ask() -> Found needs { std.sys.Process } fails { std.sys.IoError, bloodwork.Problem } {
+/// Asks what will run the tests about this machine and about the project's own test config.
+fn ask(runtime: str) -> Found needs { std.sys.Process } fails { std.sys.IoError, bloodwork.Problem } {
     let cmd = std.sys.command("/usr/bin/env")
-    for word in ["node", "${bloodwork.settings.CACHE}/helper/config.cjs", std.sys.Process.self_path()?] { std.sys.arg(mut cmd, word) }
+    for word in bloodwork.runtime.words(runtime, true) { std.sys.arg(mut cmd, word) }
+    for word in ["${bloodwork.settings.CACHE}/helper/config.cjs", std.sys.Process.self_path()?] { std.sys.arg(mut cmd, word) }
     let ran = std.sys.Process.run_status(cmd)?
     let start = ran.stdout.rfind("\n@") ?? ran.stdout.len()
     let found: Option<Found> = if start == ran.stdout.len() { .None } else { try { .Some(std.json.decode<Found>(ran.stdout[start + 2..ran.stdout.len()].trim())?) } catch { std.json.Bad { .. } => .None } }
-    let .Some(f) = found else { fail bloodwork.Problem { message: "bloodwork needs Node $OLDEST_NODE or newer. ${ran.stderr.trim()}".trim().clone() } }
-    if f.node < OLDEST_NODE { fail bloodwork.Problem { message: "bloodwork needs Node $OLDEST_NODE or newer" } }
+    let .Some(f) = found else { fail bloodwork.Problem { message: "${bloodwork.runtime.needed(runtime)}. ${ran.stderr.trim()}".trim().clone() } }
+    if bloodwork.runtime.is_too_old(f.node) { fail bloodwork.Problem { message: bloodwork.runtime.needed(runtime) } }
     if !f.error.is_empty() { fail bloodwork.Problem { message: "${f.from} cannot be read: ${f.error}" } }
     f
 }
 
 /// Puts together what `bloodwork.json`, the project's own test config and `tsconfig.json` say, in that order.
 pub fn open(given: bloodwork.settings.Settings) -> Workshop needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, bloodwork.Problem } {
+    if bloodwork.runtime.title(given.runtime) is .None { fail bloodwork.Problem { message: "bloodwork does not know the runtime \"${given.runtime}\". It knows node, bun and deno" } }
     for file in bloodwork.helper.files() { bloodwork.translate.save("${bloodwork.settings.CACHE}/helper/${file.name}", file.text)? }
-    let found = ask()?
+    let found = ask(given.runtime)?
     let settings = given.clone()
     if settings.tests.is_empty() {
         if found.chosen && found.tests.is_empty() { fail bloodwork.Problem { message: "${found.from} picks no *.ts test files. To pick them for bloodwork only, set \"tests\" in ${bloodwork.settings.FILE}" } }

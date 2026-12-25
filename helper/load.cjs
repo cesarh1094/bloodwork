@@ -2,6 +2,7 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const { join, relative } = require('node:path');
 const vm = require('node:vm');
+const { isStill } = require('./runtime.cjs');
 
 const WRAPPER = 'exports, require, module, __filename, __dirname, jest';
 
@@ -23,12 +24,14 @@ function openPack(path) {
   const [size] = read(0, Math.min(20, fs.fstatSync(file).size)).split('\n');
   const start = size.length + 1 + Number(size);
   const { files } = JSON.parse(read(size.length + 1, Number(size)));
-  const known = new Map(files.map((one) => [one.path, one]));
+  const known = new Map(
+    files.map(({ path, stamp, asks, at, size }) => [path, { stamp, asks, at, size }])
+  );
   return {
     find(name, path) {
       const one = known.get(name);
       const now = one && fs.statSync(path, { bigint: true, throwIfNoEntry: false });
-      return now && one.stamp === `${now.mtimeNs} ${now.ctimeNs} ${now.size}` ? one : undefined;
+      return now && isStill(one.stamp, now) ? one : undefined;
     },
     text: ({ at, size }) => read(start + at, size)
   };
@@ -72,6 +75,8 @@ module.exports = function createLoader({ root, pack, planted, changed, blood }) 
       const { script, saysJest } = compiled.get(path);
       return { run: script.runInThisContext(), saysJest };
     },
+    /** For a file nobody loads again. */
+    forget: (path) => compiled.delete(path),
     /** Whether its text may ask for a test environment. */
     asks: (name) => packed.find(name, join(root, name))?.asks ?? true
   };

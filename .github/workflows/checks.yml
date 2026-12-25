@@ -74,6 +74,14 @@ jobs:
           bloodwork > "$RUNNER_TEMP/crash.txt" && exit 1 || [ $? = 1 ]
           grep "kills Node" "$RUNNER_TEMP/crash.txt"
           grep "Node was stopped by signal 6" "$RUNNER_TEMP/crash.txt"
+      - name: A test file without tests fails
+        working-directory: self/empty
+        run: |
+          bloodwork > "$RUNNER_TEMP/empty.txt" && exit 1 || [ $? = 1 ]
+          grep "This file has no tests" "$RUNNER_TEMP/empty.txt"
+      - name: A test that needs more memory gets it
+        working-directory: self/hungry
+        run: bloodwork | grep "^1 passed, 0 failed"
       - name: Every test is counted once, and a failing cleanup hides nothing
         working-directory: self/counts
         run: |
@@ -108,6 +116,23 @@ jobs:
           bloodwork
           bloodwork mutate | tee "$RUNNER_TEMP/mutate.txt"
           grep -q "12 of 14 bugs" "$RUNNER_TEMP/mutate.txt"
+
+  runtimes:
+    name: Bun and Deno
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: anomalyco/blood/.github/actions/setup-blood@2d107f137191b2c89b36998034017627a48fbf34 # v0.0.19
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: |
+          ./install.sh "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          npm install --global bun@1.3.14 deno@2.9.9
+      - run: checks/same-in-runtime.sh bun
+      - run: checks/same-in-runtime.sh deno
 
   compare:
     name: same as Jest, Vitest, Stryker and TypeScript

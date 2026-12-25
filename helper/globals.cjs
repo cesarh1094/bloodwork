@@ -30,8 +30,11 @@ module.exports = function watch(objects) {
     },
     reset() {
       for (const [object, wanted] of kept) {
-        for (const [key, now] of all(object)) {
+        let found = 0;
+        for (const key of Reflect.ownKeys(object)) {
+          const now = Object.getOwnPropertyDescriptor(object, key);
           const before = wanted.get(key);
+          found += before ? 1 : 0;
           if (!isSame(now, before) && now.configurable) {
             if (before) {
               Object.defineProperty(object, key, before);
@@ -40,7 +43,7 @@ module.exports = function watch(objects) {
             }
           }
         }
-        for (const [key, before] of wanted) {
+        for (const [key, before] of found < wanted.size ? wanted : []) {
           if (!Object.hasOwn(object, key)) {
             Object.defineProperty(object, key, before);
           }

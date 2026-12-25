@@ -13,6 +13,8 @@ pub struct Settings {
     pub setup: Vec<str> = []
     /// What to plant bugs in: `src/money.ts`, a folder, or some parts: `src/money.ts#total,round`.
     pub mutate: Vec<str> = []
+    /// What runs the tests: `node`, `bun` or `deno`.
+    pub runtime: str = "node"
     /// How many processes to use. 0 picks a number that fits the machine.
     pub workers: u64 = 0
     /// Hosts the tests may reach. This machine is always allowed, and `*` allows everything.

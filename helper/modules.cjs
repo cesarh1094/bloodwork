@@ -4,6 +4,7 @@ const { basename, dirname, isAbsolute, join, parse } = require('node:path');
 const { Pending, settled } = require('./interop.cjs');
 const mocker = require('./mocks.cjs');
 const createPropertyTests = require('./prop.cjs');
+const { withRequire } = require('./runtime.cjs');
 const strict = require('./strict.cjs');
 const timers = require('./timers.cjs');
 
@@ -366,6 +367,7 @@ module.exports = function createModules({
       module.exports = finished.get(path);
       return;
     }
+    withRequire(module);
     const require = (request) => module.require(request);
     require.resolve = (request) => resolve(request, module);
     require.cache = Module._cache;

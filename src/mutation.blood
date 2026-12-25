@@ -125,7 +125,7 @@ pub fn all(o: bloodwork.Options) -> bloodwork.MutationReport needs { std.sys.Pro
     let state = std.sync.Mutex.new(bloodwork.plan.State.new(files, garden.mutants.len(), o.settings.keepHooks))
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for i in 1..=w.workers { tasks.push_linear(fork { provide { bloodwork.runs.Runs.Node(setup, i) } { work(state, o.settings.keepHooks) } }) }
+        for i in 1..=w.workers { tasks.push_linear(fork { provide { bloodwork.runs.Runs.Node(w.settings.runtime, setup, i) } { work(state, o.settings.keepHooks) } }) }
         if o.progress { tasks.push_linear(fork { watch(state, o.live) }) }
         Vec.drain_with(move tasks) { move task => std.tasks.Task.join_ok(move task) }
     }

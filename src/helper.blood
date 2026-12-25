@@ -229,6 +229,7 @@ const { cpus } = require('node:os');
 const { dirname, isAbsolute, join, relative, resolve } = require('node:path');
 const matches = require('./globs.cjs');
 const { settled } = require('./interop.cjs');
+const { withRequire } = require('./runtime.cjs');
 
 /**
  * Tells bloodwork about this machine and about the Vitest or Jest config of this project.
@@ -320,7 +321,7 @@ for (const kind of KINDS) {
       'exports, require, module, __filename, __dirname',
       `"use strict";{${translate(path)}
 }`
-    ).call(module.exports, module.exports, module.require.bind(module), module, path, dirname(path));
+    ).call(module.exports, module.exports, withRequire(module).require.bind(module), module, path, dirname(path));
   };
 }
 
@@ -328,10 +329,8 @@ async function load(path, given) {
   if (path.endsWith('.json')) {
     return JSON.parse(readFileSync(path, 'utf8'));
   }
-  const module = new Module(path, null);
-  module.filename = path;
-  module.paths = Module._nodeModulePaths(dirname(path));
-  await settled(() => module.load(path));
+  await settled(() => Module._load(path));
+  const module = Module._cache[path];
   await module.later;
   const found = module.exports?.default ?? module.exports;
   return typeof found === 'function' ? found(given) : found;
@@ -1408,8 +1407,11 @@ module.exports = function watch(objects) {
     },
     reset() {
       for (const [object, wanted] of kept) {
-        for (const [key, now] of all(object)) {
+        let found = 0;
+        for (const key of Reflect.ownKeys(object)) {
+          const now = Object.getOwnPropertyDescriptor(object, key);
           const before = wanted.get(key);
+          found += before ? 1 : 0;
           if (!isSame(now, before) && now.configurable) {
             if (before) {
               Object.defineProperty(object, key, before);
@@ -1418,7 +1420,7 @@ module.exports = function watch(objects) {
             }
           }
         }
-        for (const [key, before] of wanted) {
+        for (const [key, before] of found < wanted.size ? wanted : []) {
           if (!Object.hasOwn(object, key)) {
             Object.defineProperty(object, key, before);
           }
@@ -1716,7 +1718,11 @@ function restoreEnvironment() {
       delete process.env[key];
     }
   }
-  Object.assign(process.env, environment);
+  for (const [key, value] of Object.entries(environment)) {
+    if (process.env[key] !== value) {
+      process.env[key] = value;
+    }
+  }
 }
 
 function activate({ on, hitLimit }) {
@@ -1778,6 +1784,9 @@ const commands = {
     modules.reset({ vendor: command.vendor });
     restoreEnvironment();
     world.reset();
+    if (command.report && file) {
+      loader.forget(join(root, file));
+    }
     file = command.file;
     activate(command);
     planted.test = undefined;
@@ -2047,6 +2056,7 @@ module.exports = { Pending, settled };
 const fs = require('node:fs');
 const { join, relative } = require('node:path');
 const vm = require('node:vm');
+const { isStill } = require('./runtime.cjs');
 
 const WRAPPER = 'exports, require, module, __filename, __dirname, jest';
 
@@ -2068,12 +2078,14 @@ function openPack(path) {
   const [size] = read(0, Math.min(20, fs.fstatSync(file).size)).split('\n');
   const start = size.length + 1 + Number(size);
   const { files } = JSON.parse(read(size.length + 1, Number(size)));
-  const known = new Map(files.map((one) => [one.path, one]));
+  const known = new Map(
+    files.map(({ path, stamp, asks, at, size }) => [path, { stamp, asks, at, size }])
+  );
   return {
     find(name, path) {
       const one = known.get(name);
       const now = one && fs.statSync(path, { bigint: true, throwIfNoEntry: false });
-      return now && one.stamp === `${now.mtimeNs} ${now.ctimeNs} ${now.size}` ? one : undefined;
+      return now && isStill(one.stamp, now) ? one : undefined;
     },
     text: ({ at, size }) => read(start + at, size)
   };
@@ -2117,6 +2129,8 @@ module.exports = function createLoader({ root, pack, planted, changed, blood }) 
       const { script, saysJest } = compiled.get(path);
       return { run: script.runInThisContext(), saysJest };
     },
+    /** For a file nobody loads again. */
+    forget: (path) => compiled.delete(path),
     /** Whether its text may ask for a test environment. */
     asks: (name) => packed.find(name, join(root, name))?.asks ?? true
   };
@@ -2395,6 +2409,7 @@ const { basename, dirname, isAbsolute, join, parse } = require('node:path');
 const { Pending, settled } = require('./interop.cjs');
 const mocker = require('./mocks.cjs');
 const createPropertyTests = require('./prop.cjs');
+const { withRequire } = require('./runtime.cjs');
 const strict = require('./strict.cjs');
 const timers = require('./timers.cjs');
 
@@ -2757,6 +2772,7 @@ module.exports = function createModules({
       module.exports = finished.get(path);
       return;
     }
+    withRequire(module);
     const require = (request) => module.require(request);
     require.resolve = (request) => resolve(request, module);
     require.cache = Module._cache;
@@ -3168,14 +3184,21 @@ module.exports = function createProperties({ blood, shared, shrinks, explore }) 
   const ask = (verb, request) => {
     const { status, stdout, stderr } = spawnSync(blood, [`bloodwork:${verb}`], {
       input: JSON.stringify(request),
-      encoding: 'utf8',
       maxBuffer: 1 << 28
     });
     if (status !== 0) {
       throw new Error(`Blood could not make cases: ${stderr}`);
     }
-    return stdout.trimEnd().split('\n');
+    return stdout;
   };
+  /** One case at a time, because 100,000 of them as text fill the memory. */
+  function* linesOf(bytes) {
+    for (let from = 0, to; from < bytes.length; from = to + 1) {
+      to = bytes.indexOf('\n', from);
+      to = to < 0 ? bytes.length : to;
+      yield bytes.toString('latin1', from, to);
+    }
+  }
   const casesFor = (shape, seed, count) => {
     const make = () => ask('cases', { shape, seed, count, verdicts: '' });
     if (count > MOST_KEPT) {
@@ -3223,19 +3246,22 @@ module.exports = function createProperties({ blood, shared, shrinks, explore }) 
     }
     const shape = JSON.stringify(parts.shape);
     const seed = wanted >>> 0;
-    const lines = casesFor(shape, seed, numRuns);
-    for (const [index, line] of lines.entries()) {
+    let index = -1;
+    for (const line of linesOf(casesFor(shape, seed, numRuns))) {
+      index += 1;
       let error = yield parts.build(JSON.parse(line));
       if (error) {
         let args = parts.build(JSON.parse(line));
         let verdicts = '';
         while (shrinks()) {
-          const [next] = ask('smaller', {
-            shape,
-            seed: seed + index,
-            count: SHRINK_TRIES,
-            verdicts
-          });
+          const [next] = linesOf(
+            ask('smaller', {
+              shape,
+              seed: seed + index,
+              count: SHRINK_TRIES,
+              verdicts
+            })
+          );
           if (next.startsWith('=')) {
             args = parts.build(JSON.parse(next.slice(1)));
             break;
@@ -3266,9 +3292,8 @@ module.exports = function createProperties({ blood, shared, shrinks, explore }) 
   const sample = (of, given) => {
     const { numRuns = 10, seed = 1 } =
       typeof given === 'number' ? { numRuns: given } : given ?? {};
-    return casesFor(JSON.stringify(of.shape), seed >>> 0, numRuns).map((line) =>
-      of.build(JSON.parse(line))
-    );
+    const lines = linesOf(casesFor(JSON.stringify(of.shape), seed >>> 0, numRuns));
+    return Array.from(lines, (line) => of.build(JSON.parse(line)));
   };
 
   const forgetShared = () => {
@@ -3321,6 +3346,61 @@ module.exports = function createProperties({ blood, shared, shrinks, explore }) 
     asyncProperty: (...args) => ({ ...property(...args), isAsync: true }),
     assert
   });
+};
+"#### },
+        File { name: "runtime.cjs", text: r####"const Module = require('node:module');
+const { dirname } = require('node:path');
+
+const { bun, deno } = process.versions;
+const plain = Module.prototype.require;
+
+/** Node and Deno load every file through `Module._load`. Bun never calls it, so it gets one that all files go through. */
+function loadOnBun(request, parent) {
+  return plain.call(
+    module,
+    Module.isBuiltin(request) ? request : Module._resolveFilename(request, parent)
+  );
+}
+
+if (bun) {
+  Module._load = loadOnBun;
+  Module.prototype.require = function require(request) {
+    return Module._load(request, this);
+  };
+}
+
+if (deno) {
+  const find = Module._resolveFilename;
+  const found = new Map();
+  /** Node remembers where it found a file. Deno asks the disk each time. */
+  Module._resolveFilename = (request, parent, ...rest) => {
+    if (!parent?.filename || rest.some(Boolean)) {
+      return find.call(Module, request, parent, ...rest);
+    }
+    const key = `${dirname(parent.filename)}\0${request}`;
+    if (!found.has(key)) {
+      found.set(key, find.call(Module, request, parent, ...rest));
+    }
+    return found.get(key);
+  };
+}
+
+const MS = 1_000_000n;
+const SECOND = 1_000_000_000n;
+/** Deno knows when a file changed only to the millisecond or the second. Blood compared the exact times just before. */
+const [ofEdit, ofChange] = deno ? [MS, SECOND] : [1n, 1n];
+const rounded = (edit, change, size) => `${edit / ofEdit} ${change / ofChange} ${size}`;
+
+module.exports = {
+  /** Bun leaves this out of modules that an extension loads. */
+  withRequire(module) {
+    module.require ??= Module.prototype.require;
+    return module;
+  },
+  /** Whether the file is still the one Blood saw. `stamp` is what Blood wrote down. */
+  isStill(stamp, { mtimeNs, ctimeNs, size }) {
+    return rounded(...stamp.split(' ').map(BigInt)) === rounded(mtimeNs, ctimeNs, size);
+  }
 };
 "#### },
         File { name: "snapshots.cjs", text: r####"const fs = require('node:fs');

@@ -1,0 +1,34 @@
+/// The program that runs JavaScript, and how to start it.
+namespace bloodwork.runtime
+
+const OLDEST_NODE: u64 = 18
+
+/// Megabytes. Without limits Node keeps garbage for long, and every process ends up with ten times what it needs.
+const YOUNG: str = "--max-semi-space-size=16"
+const WHOLE: str = "--max-old-space-size=1536"
+
+/// Its name for people, or none when bloodwork does not know it.
+pub fn title(name: str) -> Option<str> {
+    match name {
+        "node" => .Some("Node")
+        "bun" => .Some("Bun")
+        "deno" => .Some("Deno")
+        _ => .None
+    }
+}
+
+/// The start of its command line. Bun and Deno read files such as `.env` and `deno.json` by themselves, and tests must not see those.
+/// `roomy` leaves out the limit, for tests that need more memory.
+pub fn words(name: str, roomy: bool) -> Vec<str> {
+    match name {
+        "bun" => ["bun", "--no-env-file", "--config=/dev/null", "--no-install"]
+        "deno" => ["deno", "run", "--allow-all", "--quiet", "--no-config", "--no-lock", "--node-modules-dir=manual", "--unstable-detect-cjs", if roomy { "--v8-flags=$YOUNG" } else { "--v8-flags=$YOUNG,$WHOLE" }]
+        _ => if roomy { ["node", YOUNG] } else { ["node", YOUNG, WHOLE] }
+    }
+}
+
+/// What to say when it cannot start, or is too old.
+pub fn needed(name: str) -> str { if name == "node" { "bloodwork needs Node $OLDEST_NODE or newer" } else { "bloodwork needs ${title(name) ?? name}" } }
+
+/// Bun and Deno say which Node they stand in for.
+pub fn is_too_old(node: u64) -> bool { node < OLDEST_NODE }

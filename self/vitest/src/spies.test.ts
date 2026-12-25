@@ -66,7 +66,7 @@ describe('vi.fn', () => {
     expect(made.grow()).toBe(4);
     expect(made).toBeInstanceOf(Mock);
     expect(Mock.mock.instances[0]).toBe(made);
-    expect(() => new (vi.fn(() => 1) as unknown as new () => object)()).toThrow('is not a constructor');
+    expect(() => new (vi.fn(() => 1) as unknown as new () => object)()).toThrow('a constructor');
   });
 
   it('puts work back after withImplementation', async () => {

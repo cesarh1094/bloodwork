@@ -230,14 +230,21 @@ module.exports = function createProperties({ blood, shared, shrinks, explore }) 
   const ask = (verb, request) => {
     const { status, stdout, stderr } = spawnSync(blood, [`bloodwork:${verb}`], {
       input: JSON.stringify(request),
-      encoding: 'utf8',
       maxBuffer: 1 << 28
     });
     if (status !== 0) {
       throw new Error(`Blood could not make cases: ${stderr}`);
     }
-    return stdout.trimEnd().split('\n');
+    return stdout;
   };
+  /** One case at a time, because 100,000 of them as text fill the memory. */
+  function* linesOf(bytes) {
+    for (let from = 0, to; from < bytes.length; from = to + 1) {
+      to = bytes.indexOf('\n', from);
+      to = to < 0 ? bytes.length : to;
+      yield bytes.toString('latin1', from, to);
+    }
+  }
   const casesFor = (shape, seed, count) => {
     const make = () => ask('cases', { shape, seed, count, verdicts: '' });
     if (count > MOST_KEPT) {
@@ -285,19 +292,22 @@ module.exports = function createProperties({ blood, shared, shrinks, explore }) 
     }
     const shape = JSON.stringify(parts.shape);
     const seed = wanted >>> 0;
-    const lines = casesFor(shape, seed, numRuns);
-    for (const [index, line] of lines.entries()) {
+    let index = -1;
+    for (const line of linesOf(casesFor(shape, seed, numRuns))) {
+      index += 1;
       let error = yield parts.build(JSON.parse(line));
       if (error) {
         let args = parts.build(JSON.parse(line));
         let verdicts = '';
         while (shrinks()) {
-          const [next] = ask('smaller', {
-            shape,
-            seed: seed + index,
-            count: SHRINK_TRIES,
-            verdicts
-          });
+          const [next] = linesOf(
+            ask('smaller', {
+              shape,
+              seed: seed + index,
+              count: SHRINK_TRIES,
+              verdicts
+            })
+          );
           if (next.startsWith('=')) {
             args = parts.build(JSON.parse(next.slice(1)));
             break;
@@ -328,9 +338,8 @@ module.exports = function createProperties({ blood, shared, shrinks, explore }) 
   const sample = (of, given) => {
     const { numRuns = 10, seed = 1 } =
       typeof given === 'number' ? { numRuns: given } : given ?? {};
-    return casesFor(JSON.stringify(of.shape), seed >>> 0, numRuns).map((line) =>
-      of.build(JSON.parse(line))
-    );
+    const lines = linesOf(casesFor(JSON.stringify(of.shape), seed >>> 0, numRuns));
+    return Array.from(lines, (line) => of.build(JSON.parse(line)));
   };
 
   const forgetShared = () => {

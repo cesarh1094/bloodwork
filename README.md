@@ -15,6 +15,8 @@ npx bloodwork           # run every *.test.ts and *.spec.ts
 npx bloodwork mutate    # plant bugs, and list the ones no test notices
 ```
 
+Your tests run in Node. To run them in Bun or Deno instead, add `--runtime bun` or `--runtime deno`. This is new, so see the [limits](#limits).
+
 That is all. To keep one version for everybody, add it to the project: `npm install --save-dev bloodwork`. A run looks like this:
 
 ```diff
@@ -44,7 +46,7 @@ bloodwork --json                # a report for other programs
 
 At a terminal you get color, the line of code that failed, and a line that shows how far the run is. Files, CI and coding agents (Claude Code, Codex, Cursor, Gemini and others) get short plain text. `NO_COLOR=1` gives you the plain text too.
 
-A forgotten `.only` fails when `CI` is set, because it hides the other tests.
+A forgotten `.only` fails when `CI` is set, because it hides the other tests. A test file without tests always fails.
 
 It ends with 1 when a test failed, also without a bug in the code, 2 when it could not run, and 0 otherwise. A missed bug is news, not a failure.
 
@@ -92,7 +94,8 @@ No such config, or want something else here? Use `bloodwork.json`. What it says 
 | `tests` | Folders or files with tests. Default: all of them. |
 | `setup` | Files to load before each test file. |
 | `mutate` | Where to plant bugs: files, folders, or `file.ts#name`. Default: all your tests import. |
-| `workers` | How many Node processes to use. Default: fits your machine, 8 at most. |
+| `runtime` | What runs your tests: `"node"`, `"bun"` or `"deno"`. Default: `"node"`. |
+| `workers` | How many processes to use. Default: fits your machine, 8 at most. |
 | `network` | Hosts the tests may reach. This machine is always allowed; `"*"` allows all. Other hosts are blocked. |
 | `replace` | Packages to swap for your own file: `{ "stripe": "test/stripe.ts" }`. |
 | `keepLoaded` | Slow files to load once per process instead of once per test file. |
@@ -135,11 +138,14 @@ for m in report.mutants { if m.verdict is .Missed { std.sys.Stdio.eprintln("${m.
 3. The first run of each test file shows which tests reach which bug. Only those run again.
 4. A catch counts when a test fails twice with the bug and passes without it.
 
-Tests are JavaScript, so something has to run them: a small helper (`helper/*.cjs`) does that inside Node. It is built into the program.
+Tests are JavaScript, so something has to run them: a small helper (`helper/*.cjs`) does that inside Node, Bun or Deno. It is built into the program.
+
+Every process may use 1.5 GB of memory at first. A test file that needs more gets it: it runs again without that limit.
 
 ## Limits
 
-- TypeScript on Node only. No browser, no JSX, no `.js` or `.mts` test files.
+- Bun and Deno are new here, tested with Bun 1.3.14 and Deno 2.9.9. Node is faster. A test can fail there because they word an error differently or lack a part of Node.
+- TypeScript only. No browser, no JSX, no `.js` or `.mts` test files.
 - Not supported: decorators, `namespace` with values in it, and the rarer parts of fast-check, like `fc.letrec` and `fc.commands`. You get a clear message, not a wrong result.
 - Snapshots work in Vitest tests only, and are compared, never written. Let Vitest write them.
 - `__mocks__` folders work only with an explicit `jest.mock()`.
@@ -170,6 +176,7 @@ npx vitest run --root .                 # matchers and fake timers, against Vite
 node same-bugs.cjs ../example/src/cart.ts        # planted bugs, against Stryker
 node same-javascript.cjs ../example/src/cart.ts  # JavaScript, against TypeScript
 ./same-after-changes.sh                 # an edit is never missed between two runs
+./same-in-runtime.sh bun                # its own tests, in Bun or Deno
 ```
 
 GitHub runs all of this on every push, on macOS and Linux.

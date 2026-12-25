@@ -5,6 +5,7 @@ const { cpus } = require('node:os');
 const { dirname, isAbsolute, join, relative, resolve } = require('node:path');
 const matches = require('./globs.cjs');
 const { settled } = require('./interop.cjs');
+const { withRequire } = require('./runtime.cjs');
 
 /**
  * Tells bloodwork about this machine and about the Vitest or Jest config of this project.
@@ -96,7 +97,7 @@ for (const kind of KINDS) {
       'exports, require, module, __filename, __dirname',
       `"use strict";{${translate(path)}
 }`
-    ).call(module.exports, module.exports, module.require.bind(module), module, path, dirname(path));
+    ).call(module.exports, module.exports, withRequire(module).require.bind(module), module, path, dirname(path));
   };
 }
 
@@ -104,10 +105,8 @@ async function load(path, given) {
   if (path.endsWith('.json')) {
     return JSON.parse(readFileSync(path, 'utf8'));
   }
-  const module = new Module(path, null);
-  module.filename = path;
-  module.paths = Module._nodeModulePaths(dirname(path));
-  await settled(() => module.load(path));
+  await settled(() => Module._load(path));
+  const module = Module._cache[path];
   await module.later;
   const found = module.exports?.default ?? module.exports;
   return typeof found === 'function' ? found(given) : found;

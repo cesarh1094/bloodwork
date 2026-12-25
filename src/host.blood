@@ -3,6 +3,7 @@ namespace bloodwork.host
 const SCRIPT: str = "helper/host.cjs"
 const START_NS: u64 = 60_000_000_000
 const EXIT_NS: u64 = 1_000_000_000
+const FULL: str = "ran out of memory"
 
 @derive(std.Json)
 pub struct Setup {
@@ -85,12 +86,17 @@ pub struct Reply {
     pub mutants: Vec<Cover>
 }
 
-/// One Node process that loads test files and runs the tests it is told to.
+/// One process that loads test files and runs the tests it is told to.
 pub linear struct Host {
     /// Why the last command got no answer.
     pub why: str
-    /// The test that runs, when Node says so.
+    /// The test that runs, when the process says so.
     pub at: Option<u64>
+    /// The last command used up the memory.
+    pub is_full: bool
+    /// It did so without a bug in the code, so from now on there is no limit.
+    pub roomy: bool
+    priv runtime: str
     priv worn: bool
     priv live: Vec<std.sys.IoChild>
     priv inbox: std.bytes.Bytes
@@ -98,11 +104,16 @@ pub linear struct Host {
     priv number: u64
 }
 
+fn title(h: Host) -> str { bloodwork.runtime.title(h.runtime) ?? h.runtime }
+
 /// `setup` is the path of the note `Workshop.note` left.
-pub fn Host.new(setup: str, number: u64) -> Host {
+pub fn Host.new(runtime: str, setup: str, number: u64) -> Host {
     Host {
         why: ""
         at: .None
+        is_full: false
+        roomy: false
+        runtime: runtime.clone()
         worn: false
         live: Vec.new_linear()
         inbox: std.bytes.Bytes.new()
@@ -111,14 +122,14 @@ pub fn Host.new(setup: str, number: u64) -> Host {
     }
 }
 
-/// Where Node writes why it had to stop.
+/// Where the process writes why it had to stop.
 fn last_words(h: Host) -> str { "${h.setup}-${h.number}.txt" }
 
 fn start(h: Host) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command("/usr/bin/env")
     std.sys.arg(mut cmd, "NODE_ENV=test")
     std.sys.arg(mut cmd, "JEST_WORKER_ID=${h.number}")
-    std.sys.arg(mut cmd, "node")
+    for word in bloodwork.runtime.words(h.runtime, h.roomy) { std.sys.arg(mut cmd, word) }
     std.sys.arg(mut cmd, "${bloodwork.settings.CACHE}/$SCRIPT")
     std.sys.arg(mut cmd, h.setup)
     std.sys.spawn_io(cmd, std.sys.SpawnOptions { stderr: std.sys.Stream.File { path: last_words(h) }, own_group: true, ..std.sys.SpawnOptions.piped() })?
@@ -136,7 +147,7 @@ fn receive(mut h: Host, timeout_ns: u64) -> Option<Reply> needs { std.sys.Clock 
             if end > 0 && h.inbox.view_of()[0] == '@' {
                 reply = try { .Some(std.json.decode_bytes<Reply>(h.inbox.view_of()[1..end])?) } catch { std.json.Bad { .. } => .None }
                 open = reply is .Some(_)
-                if !open { h.why = "bloodwork cannot read what Node answered" }
+                if !open { h.why = "bloodwork cannot read what ${title(h)} answered" }
             } else if end > 0 && h.inbox.view_of()[0] == '>' {
                 h.at = try { .Some(std.num.parse_u64(std.bytes.to_str(h.inbox.view_of()[1..end])?)?) } catch { _ => .None }
             }
@@ -146,22 +157,22 @@ fn receive(mut h: Host, timeout_ns: u64) -> Option<Reply> needs { std.sys.Clock 
             scanned = h.inbox.len()
             let now = std.sys.Clock.now()
             open = now < deadline && (h.live[0].read_stdout_within(mut h.inbox, deadline - now) ?? 0) > 0
-            if !open && std.sys.Clock.now() >= deadline { h.why = "Node gave no answer for ${timeout_ns / 1_000_000_000} seconds" }
+            if !open && std.sys.Clock.now() >= deadline { h.why = "${title(h)} gave no answer for ${timeout_ns / 1_000_000_000} seconds" }
         }
     }
     reply
 }
 
 /// What to tell people about a process that ended, from how it ended and what it wrote.
-fn reason(exit: std.sys.Exit, words: str) -> str {
+fn reason(name: str, exit: std.sys.Exit, words: str) -> str {
     for line in words.lines() {
-        if line.contains("heap out of memory") { return "Node ran out of memory" }
-        if line.starts_with("FATAL ERROR") || line.contains("Error: ") { return "Node stopped: ${line.trim()}" }
+        if line.contains("out of memory") { return "$name $FULL" }
+        if line.starts_with("FATAL ERROR") || line.contains("Error: ") { return "$name stopped: ${line.trim()}" }
     }
     match exit {
-        .Signal(number) => "Node was stopped by signal $number"
-        .Code(code) => "Node stopped with exit code $code"
-        .Unknown => "Node stopped"
+        .Signal(number) => "$name was stopped by signal $number"
+        .Code(code) => "$name stopped with exit code $code"
+        .Unknown => "$name stopped"
     }
 }
 
@@ -170,7 +181,8 @@ fn examine(mut h: Host) needs { std.sys.Fs } {
     if !h.why.is_empty() || h.live.is_empty_linear() { return }
     let exit = try { h.live[0].wait_within(EXIT_NS)? } catch { std.sys.IoError { .. } => .None }
     let words = try { std.sys.Fs.read_text(last_words(h))? } catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }
-    h.why = reason(exit ?? .Unknown, words)
+    h.why = reason(title(h), exit ?? .Unknown, words)
+    h.is_full = h.why.ends_with(FULL)
 }
 
 fn stop(mut h: Host) needs { std.sys.Process, std.sys.Fs } {
@@ -187,6 +199,7 @@ pub fn ask(mut h: Host, command: Command, timeout_ns: u64) -> Option<Reply> need
     if h.worn && command.op == "load" { restart(mut h) }
     h.why = ""
     h.at = .None
+    h.is_full = false
     if h.live.is_empty_linear() {
         let started = try {
             h.live.push_linear(start(h)?)
@@ -195,7 +208,7 @@ pub fn ask(mut h: Host, command: Command, timeout_ns: u64) -> Option<Reply> need
             std.sys.IoError { .. } => false,
         }
         if !started {
-            h.why = "Node could not be started"
+            h.why = "${title(h)} could not be started"
             return .None
         }
         if receive(mut h, START_NS) is .None {
@@ -219,6 +232,7 @@ pub fn ask(mut h: Host, command: Command, timeout_ns: u64) -> Option<Reply> need
     if dead {
         if reply is .Some(r) { h.why = r.crashed.clone() }
         examine(mut h)
+        h.roomy = h.roomy || (h.is_full && command.on.is_empty())
         stop(mut h)
         return .None
     }
