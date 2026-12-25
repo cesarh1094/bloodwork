@@ -13,10 +13,12 @@ enum Health { Fine, FailsFirst, FailsAgain, Silent }
 struct World {
     health: Vec<Health>
     effects: Vec<Vec<Effect>>
+    /// With this bug on too, each of these does nothing.
+    hiders: Vec<u64>
 }
 
 fn invented(mut t: std.Tape) -> World {
-    let w = World { health: [], effects: [] }
+    let w = World { health: [], effects: [], hiders: [t.pick(BUGS) for _bug in 0..BUGS] }
     for _file in 0..t.uint_span(1, 5) {
         w.health.push(match t.pick(8) { 0 => .FailsFirst, 1 => .FailsAgain, 2 => .Silent, _ => .Fine })
         w.effects.push([match t.pick(8) { 0 | 1 | 2 => .Unreached, 3 => .Fails, 4 => .Hangs, _ => .Passes } for _bug in 0..BUGS])
@@ -27,7 +29,7 @@ fn invented(mut t: std.Tape) -> World {
 fn first_run(w: World, file: u64, mut t: std.Tape) -> bloodwork.results.FirstRun {
     let run = bloodwork.results.FirstRun.new("")
     run.found([bloodwork.host.Listed { name: "it", on: true }])
-    run.ended(bloodwork.host.Ended { index: 0, how: if w.health[file] == .FailsFirst { .Failed } else { .Passed }, us: t.uint_span(0, 1000), message: "" })
+    run.ended(bloodwork.host.Ended { index: 0, how: if w.health[file] == .FailsFirst { .Failed } else { .Passed }, us: t.uint_span(0, 100_000), message: "" })
     run.load_us = t.uint_span(0, 1000)
     run.run_us = t.uint_span(0, 1000)
     if w.health[file] is .Fine | .FailsAgain {
@@ -38,22 +40,17 @@ fn first_run(w: World, file: u64, mut t: std.Tape) -> bloodwork.results.FirstRun
 
 fn why(file: u64, late: bool) -> bloodwork.runs.Failure { bloodwork.runs.Failure { index: 0, name: "test of file$file", message: "", late } }
 
-fn alone(w: World, c: bloodwork.runs.Case) -> bloodwork.trial.Verdict {
-    if w.health[c.file] == .FailsAgain { return .Broken }
-    match w.effects[c.file][c.on[0]] {
-        .Fails => .Killed(why(c.file, false))
-        .Hangs => .Killed(why(c.file, true))
-        _ => .Survived
+/// What `trial.some` says. One bug can keep another from being reached, or from being noticed.
+fn saw(w: World, c: bloodwork.runs.Case, mut t: std.Tape) -> bloodwork.trial.Seen {
+    if w.health[c.file] == .FailsAgain { return .One { id: c.on[0], verdict: .Broken } }
+    let reached = [id for id in c.on if c.on.len() == 1 || t.bool()]
+    for id in reached {
+        let hidden = !c.reloads && w.hiders[id] != id && reached.contains(w.hiders[id])
+        let effect = w.effects[c.file][id]
+        if !hidden && effect is .Fails | .Hangs { return .One { id, verdict: .Killed(why(c.file, effect == .Hangs)) } }
     }
-}
-
-/// One bug can keep another from being reached, so only some of a group act.
-fn together(w: World, c: bloodwork.runs.Case, mut t: std.Tape) -> Option<bloodwork.runs.Outcome> {
-    if w.health[c.file] == .FailsAgain { return .None }
-    let reached = [id for id in c.on if t.bool()]
-    let seen = [w.effects[c.file][id] for id in reached]
-    if seen.contains(.Hangs) || seen.contains(.Fails) { return .Some(.Failed(why(c.file, seen.contains(.Hangs)))) }
-    .Some(.Passed { hits: 1, reached })
+    if c.on.len() == 1 { return .One { id: c.on[0], verdict: .Survived } }
+    .Passed { reached }
 }
 
 /// Three workers take turns in any order until the plan says it is done.
@@ -67,7 +64,8 @@ fn played(w: World, mut t: std.Tape) -> Option<State> {
             .First(file) => s.ran(file, first_run(w, file, mut t))
             .Try { file, covers } => {
                 let c = s.case_of(file, covers)
-                if covers.len() == 1 { s.tried(c, covers, alone(w, c)) } else { s.tried_together(c, covers, together(w, c, mut t)) }
+                let seen = saw(w, c, mut t)
+                s.tried(c, covers, seen)
             }
             _ => {
                 let place = places[at]

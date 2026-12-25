@@ -7,6 +7,12 @@ pub enum Verdict {
     Broken
 }
 
+/// What a try showed: the verdict on one bug, or that several passed together.
+pub enum Seen {
+    One { id: u64, verdict: Verdict }
+    Passed { reached: Vec<u64> }
+}
+
 /// Finds the lightest way to load the file again after which its tests pass without any bug.
 fn control(mut c: bloodwork.runs.Case) -> bool needs { bloodwork.runs.Runs } {
     if c.clean is .Broken { return false }
@@ -15,7 +21,7 @@ fn control(mut c: bloodwork.runs.Case) -> bool needs { bloodwork.runs.Runs } {
     for mode in [bloodwork.plan.Clean.App, bloodwork.plan.Clean.Vendor, bloodwork.plan.Clean.Process] {
         c.clean = mode
         for _try in 0..tries {
-            if bloodwork.runs.Runs.fresh(c, []) is .Passed { .. } { return true }
+            if bloodwork.runs.Runs.fresh(c, [], []) is .Passed { .. } { return true }
         }
     }
     c.clean = .Broken
@@ -28,15 +34,15 @@ fn after_reload(mut c: bloodwork.runs.Case, seen: Option<bloodwork.runs.Failure>
     let first = seen.clone()
     for _round in 0..3u64 {
         if first is .None {
-            match bloodwork.runs.Runs.fresh(c, c.on) {
+            match bloodwork.runs.Runs.fresh(c, c.on, []) {
                 .Passed { .. } => return .Survived
                 .Failed(why) => first = .Some(why.clone())
             }
         }
-        if first is .Some(why) && bloodwork.runs.Runs.fresh(c, []) is .Passed { .. } {
+        if first is .Some(why) && bloodwork.runs.Runs.fresh(c, [], []) is .Passed { .. } {
             // A new process loads everything again, and that takes its time.
             c.short = why.late && !(c.clean is .Process)
-            let twice = bloodwork.runs.Runs.fresh(c, c.on) is .Failed(_)
+            let twice = bloodwork.runs.Runs.fresh(c, c.on, []) is .Failed(_)
             c.short = false
             if twice { return .Killed(why.clone()) }
         }
@@ -46,18 +52,32 @@ fn after_reload(mut c: bloodwork.runs.Case, seen: Option<bloodwork.runs.Failure>
     .Survived
 }
 
+/// Runs the tests in the file as it is, the likeliest to fail first. Also says whether that took one run.
+fn in_place(c: bloodwork.runs.Case) -> (bloodwork.runs.Outcome, bool) needs { bloodwork.runs.Runs } {
+    if c.lead.is_empty() { return (bloodwork.runs.Runs.again(c, c.on, c.tests), true) }
+    let lead = bloodwork.runs.Runs.again(c, c.on, c.lead)
+    let rest = [t for t in c.tests if !c.lead.contains(t)]
+    if rest.is_empty() || lead is .Failed(_) { return (lead, true) }
+    let outcome = bloodwork.runs.both(lead, bloodwork.runs.Runs.again(c, c.on, rest))
+    (outcome, false)
+}
+
 /// Decides one bug. A catch counts only if the tests fail, or hang, twice with the bug and pass without it.
 pub fn one(mut c: bloodwork.runs.Case) -> Verdict needs { bloodwork.runs.Runs } {
     let seen: Option<bloodwork.runs.Failure> = .None
-    if c.reloads || !(c.reuse is .InPlace) || !bloodwork.runs.Runs.open(c) { return after_reload(mut c, seen) }
-    match bloodwork.runs.Runs.again(c, c.on, c.tests) {
+    let opened: bloodwork.runs.Opened = if c.reloads || !(c.reuse is .InPlace) { .Broken } else { bloodwork.runs.Runs.open(c) }
+    if opened is .Broken { return after_reload(mut c, seen) }
+    let (outcome, is_first) = in_place(c)
+    match outcome {
         .Passed { hits, .. } => if hits > 0 { return .Survived }
         .Failed(why) => {
-            seen = .Some(why.clone())
+            if is_first && opened is .Ready { seen = .Some(why.clone()) }
             if why.index >= 0 {
                 let only: Vec<u64> = [why.index.to_u64()]
                 if bloodwork.runs.Runs.again(c, c.on, only) is .Failed(_) {
                     if bloodwork.runs.Runs.again(c, [], only) is .Passed { .. } { return .Killed(why.clone()) }
+                    // It fails without the bug as well, so that first time said nothing.
+                    seen = .None
                     if !c.keep { c.reuse = .Reload }
                 }
             }
@@ -67,10 +87,36 @@ pub fn one(mut c: bloodwork.runs.Case) -> Verdict needs { bloodwork.runs.Runs } 
     after_reload(mut c, seen)
 }
 
-/// Tries several load-time bugs at once. Passed means every reached bug survived.
-pub fn group(mut c: bloodwork.runs.Case) -> Option<bloodwork.runs.Outcome> needs { bloodwork.runs.Runs } {
-    if !control(mut c) { return .None }
-    .Some(bloodwork.runs.Runs.fresh(c, c.on))
+/// Halves these bugs until one is left that this failure comes from, and decides that one.
+fn blame(mut c: bloodwork.runs.Case, why: bloodwork.runs.Failure, loads: bool) -> Seen needs { bloodwork.runs.Runs } {
+    let left = c.on.clone()
+    let tests: Vec<u64> = if why.index >= 0 { [why.index.to_u64()] } else if loads { [] } else { c.tests.clone() }
+    c.short = why.late && !(c.clean is .Process)
+    while left.len() > 1 {
+        let half = left.slice(0, left.len() / 2)
+        let outcome: bloodwork.runs.Outcome = if loads || bloodwork.runs.Runs.open(c) is .Broken { bloodwork.runs.Runs.fresh(c, half, tests) } else { bloodwork.runs.Runs.again(c, half, tests) }
+        left = if outcome is .Failed(_) { half } else { left.slice(left.len() / 2, left.len()) }
+    }
+    c.short = false
+    c.on = left
+    if why.index >= 0 && !c.tests.is_empty() { c.lead = tests }
+    .One { id: c.on[0], verdict: one(mut c) }
+}
+
+/// Tries one bug, or several at once. When several make a test fail, only one of them is decided.
+pub fn some(mut c: bloodwork.runs.Case) -> Seen needs { bloodwork.runs.Runs } {
+    if c.on.len() == 1 { return .One { id: c.on[0], verdict: one(mut c) } }
+    if !c.reloads && c.reuse is .InPlace && !(bloodwork.runs.Runs.open(c) is .Broken) {
+        match in_place(c).0 {
+            .Passed { reached, .. } => return .Passed { reached: reached.clone() }
+            .Failed(why) => return blame(mut c, why, false)
+        }
+    }
+    if !control(mut c) { return .One { id: c.on[0], verdict: .Broken } }
+    match bloodwork.runs.Runs.fresh(c, c.on, []) {
+        .Passed { reached, .. } => .Passed { reached: reached.clone() }
+        .Failed(why) => blame(mut c, why, true)
+    }
 }
 
 /// bloodwork.runs.Runs a file without bugs. What goes wrong is repeated in a new process, and only the last run counts.

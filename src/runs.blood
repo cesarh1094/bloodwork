@@ -15,6 +15,8 @@ pub struct Case {
     pub path: str
     pub on: Vec<u64>
     pub tests: Vec<u64>
+    /// Those of them that caught the last few bugs. They go first.
+    pub lead: Vec<u64>
     pub hits: u64
     pub reloads: bool
     pub run_us: u64
@@ -43,16 +45,20 @@ pub enum Outcome {
 @derive(Copy, Eq)
 pub enum Doubt { File, Process }
 
+/// Whether a file is ready to run. In doubt means that its tests ran since it was loaded, and never yet passed a second time: a failure may come from that.
+@derive(Copy, Eq)
+pub enum Opened { Broken, Ready, InDoubt }
+
 /// Who runs tests need not know which file is loaded, or when Node must start again.
 pub service Runs {
     /// One try at a file nobody has seen yet. With `cover`, also which bugs its tests reach.
     fn first(file: u64, path: str, cover: bool, retried: str) -> bloodwork.results.FirstRun;
-    /// Makes sure the file is loaded without bugs. False when it cannot be.
-    fn open(c: Case) -> bool;
+    /// Makes sure the file is loaded without bugs.
+    fn open(c: Case) -> Opened;
     /// Runs these tests in the file as it is, with these bugs on.
     fn again(c: Case, on: Vec<u64>, tests: Vec<u64>) -> Outcome;
-    /// Loads the file with these bugs on, then runs every test.
-    fn fresh(c: Case, on: Vec<u64>) -> Outcome;
+    /// Loads the file with these bugs on, then runs these tests. None means every test.
+    fn fresh(c: Case, on: Vec<u64>, tests: Vec<u64>) -> Outcome;
     fn doubt(what: Doubt);
 }
 
@@ -61,9 +67,9 @@ pub layer Runs.Node(runtime: str, setup: str, number: u64): Runs needs { std.sys
     let held: std.sync.Mutex<Session> = opened(runtime, setup, number)
     defer finish(move held)
     fn first(file: u64, path: str, cover: bool, retried: str) -> bloodwork.results.FirstRun { held.with { mut s => s.first(file, path, cover, retried) } }
-    fn open(c: Case) -> bool { held.with { mut s => s.open(c) } }
+    fn open(c: Case) -> Opened { held.with { mut s => s.open(c) } }
     fn again(c: Case, on: Vec<u64>, tests: Vec<u64>) -> Outcome { held.with { mut s => s.run(c, on, tests) } }
-    fn fresh(c: Case, on: Vec<u64>) -> Outcome { held.with { mut s => s.fresh(c, on) } }
+    fn fresh(c: Case, on: Vec<u64>, tests: Vec<u64>) -> Outcome { held.with { mut s => s.fresh(c, on, tests) } }
     fn doubt(what: Doubt) { held.with { mut s => s.doubt(what) } }
 }
 
@@ -73,9 +79,13 @@ linear struct Session {
     loaded: Option<u64>
     /// That file has a bug in it, or was left in the middle.
     stale: bool
+    /// Its tests ran since it was loaded.
+    ran: bool
+    /// Files whose tests passed again without being loaded again.
+    repeat: Set<u64>
 }
 
-fn opened(runtime: str, setup: str, number: u64) -> std.sync.Mutex<Session> { std.sync.Mutex.new(Session { host: bloodwork.host.Host.new(runtime, setup, number), loaded: .None, stale: false }) }
+fn opened(runtime: str, setup: str, number: u64) -> std.sync.Mutex<Session> { std.sync.Mutex.new(Session { host: bloodwork.host.Host.new(runtime, setup, number), loaded: .None, stale: false, ran: false, repeat: Set.new() }) }
 
 fn finish(move held: std.sync.Mutex<Session>) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
     let Session { host, .. } = std.sync.Mutex.into_inner(move held)
@@ -118,23 +128,39 @@ fn Session.load(mut s: Session, c: Case, on: Vec<u64>) -> Outcome needs { std.sy
     if c.clean is .Process && s.loaded is .Some(_) { s.doubt(.Process) }
     s.loaded = .Some(c.file)
     s.stale = !on.is_empty()
+    s.ran = false
     s.send(c, bloodwork.host.Command { op: "load", file: c.path.clone(), on: on.clone(), hitLimit: c.hits * HITS_FACTOR, vendor: c.clean is .Vendor })
 }
 
-fn Session.open(mut s: Session, c: Case) -> bool needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
-    let ready = s.loaded is .Some(file) && file == c.file && !s.stale
-    ready || s.load(c, []) is .Passed { .. }
+fn Session.open(mut s: Session, c: Case) -> Opened needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    if s.loaded is .Some(file) && file == c.file && !s.stale { return if s.ran && !s.repeat.contains(file) { .InDoubt } else { .Ready } }
+    if s.load(c, []) is .Passed { .. } { .Ready } else { .Broken }
 }
 
 fn Session.run(mut s: Session, c: Case, on: Vec<u64>, tests: Vec<u64>) -> Outcome needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
-    s.send(c, bloodwork.host.Command { op: "run", on: on.clone(), tests: tests.clone(), hitLimit: c.hits * HITS_FACTOR, limitMs: limit_ms(c) })
+    let outcome = s.send(c, bloodwork.host.Command { op: "run", on: on.clone(), tests: tests.clone(), hitLimit: c.hits * HITS_FACTOR, limitMs: limit_ms(c) })
+    if s.ran && outcome is .Passed { .. } { let _new = s.repeat.insert(c.file) }
+    s.ran = true
+    outcome
 }
 
-fn Session.fresh(mut s: Session, c: Case, on: Vec<u64>) -> Outcome needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+/// Two passes, one after the other, as one. Otherwise the second.
+pub fn both(first: Outcome, second: Outcome) -> Outcome {
+    match (first, second) {
+        (.Passed { hits, reached }, .Passed { hits: more, reached: others }) => {
+            let all = reached.clone()
+            for id in others { if !all.contains(id) { all.push(id) } }
+            .Passed { hits: hits + more, reached: all }
+        }
+        _ => second.clone()
+    }
+}
+
+fn Session.fresh(mut s: Session, c: Case, on: Vec<u64>, tests: Vec<u64>) -> Outcome needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
     let loaded = s.load(c, on)
-    let outcome = if loaded is .Passed { .. } { s.run(c, on, []) } else { loaded }
+    let outcome = if loaded is .Passed { .. } { s.run(c, on, tests) } else { loaded.clone() }
     s.stale = true
-    outcome
+    both(loaded, outcome)
 }
 
 fn Session.first(mut s: Session, file: u64, path: str, cover: bool, retried: str) -> bloodwork.results.FirstRun needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
@@ -169,6 +195,7 @@ fn Session.first(mut s: Session, file: u64, path: str, cover: bool, retried: str
     if !run.is_sound() { return run }
     s.loaded = .Some(file)
     s.stale = false
+    s.ran = true
     if cover && s.ask(bloodwork.host.Command { op: "coverage" }, 60_000_000_000) is .Some(seen) { run.covers = .Some(seen.mutants.clone()) }
     if l.rss > MAX_MEMORY { s.doubt(.Process) }
     run

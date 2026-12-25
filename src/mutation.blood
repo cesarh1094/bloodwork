@@ -8,13 +8,8 @@ fn first_run(state: std.sync.Mutex<bloodwork.plan.State>, file: u64, keep: bool)
 
 fn try_mutants(state: std.sync.Mutex<bloodwork.plan.State>, file: u64, covers: Vec<u64>) needs { bloodwork.runs.Runs } {
     let c = state.with { mut s => s.case_of(file, covers) }
-    if covers.len() == 1 {
-        let verdict = bloodwork.trial.one(mut c)
-        state.with { mut s => s.tried(c, covers, verdict) }
-    } else {
-        let outcome = bloodwork.trial.group(mut c)
-        state.with { mut s => s.tried_together(c, covers, outcome) }
-    }
+    let seen = bloodwork.trial.some(mut c)
+    state.with { mut s => s.tried(c, covers, seen) }
 }
 
 fn work(state: std.sync.Mutex<bloodwork.plan.State>, keep: bool) needs { bloodwork.runs.Runs, std.sys.Clock } {
