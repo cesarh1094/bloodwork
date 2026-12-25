@@ -1,6 +1,6 @@
 {
   "name": "bloodwork",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Runs your TypeScript tests, Jest or Vitest, and finds the bugs they would miss.",
   "keywords": ["test", "vitest", "jest", "mutation-testing", "property-based-testing", "typescript"],
   "license": "MIT",
