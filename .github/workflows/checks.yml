@@ -68,6 +68,9 @@ jobs:
           cd self/mutate
           bloodwork mutate --workers 1 > "$RUNNER_TEMP/broken.txt" && exit 1 || [ $? = 1 ]
           grep "5 of 7 bugs. 1 missed, 1 not covered" "$RUNNER_TEMP/broken.txt"
+      - name: Bugs in a file that tests reach only through a replaced package are tried
+        working-directory: self/through
+        run: bloodwork mutate | grep "2 of 2 bugs"
       - name: A test that ends Node is named, with the reason
         working-directory: self/crash
         run: |

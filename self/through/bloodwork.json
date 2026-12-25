@@ -1,0 +1,1 @@
+{ "replace": { "a-shop": "src/shop.ts" }, "mutate": ["src/total.ts"] }

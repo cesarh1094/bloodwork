@@ -1,0 +1,1 @@
+{ "name": "bloodwork-self-through", "private": true, "description": "The tests reach the planted file only through a file that replaces a package." }

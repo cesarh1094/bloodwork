@@ -147,12 +147,14 @@ pub fn all(o: bloodwork.Options) -> bloodwork.MutationReport needs { std.sys.Pro
     defer { try { std.sys.Fs.remove_tree(planted)? } catch { std.sys.IoError { .. } => {} } }
     let setup = w.note(planted, [f.clone() for f in garden.sources.keys()], false, "", [])?
 
-    let files = [t.clone() for t in tests if w.links.reached([t.clone()]).any({ f => garden.sources.contains_str(f) })]
+    // Every test file loads these too, so it may reach a planted file through them.
+    let always = [std.path.normalize(p) for p in w.settings.setup]
+    for p in w.settings.replace.values() { always.push(std.path.normalize(p)) }
+    let all_reach = w.links.reached(always).any({ f => garden.sources.contains_str(f) })
+    let files = [t.clone() for t in tests if all_reach || w.links.reached([t.clone()]).any({ f => garden.sources.contains_str(f) })]
     bloodwork.suite.by_time(mut files)
     let web = bloodwork.links.Web.new(w.project.aliases, w.links)
     let memory = bloodwork.memory.open(w, garden, web.used(w.settings.keepLoaded).0, o.only, o.fresh)?
-    let always = [std.path.normalize(p) for p in w.settings.setup]
-    for p in w.settings.replace.values() { always.push(std.path.normalize(p)) }
     let plan = bloodwork.plan.State.new(files, garden.mutants.len(), o.settings.keepHooks)
     let code: Vec<Vec<str>> = []
     let ways: Vec<Vec<bloodwork.links.Way>> = []
