@@ -8,6 +8,8 @@ const SHRINK_TRIES = 256;
 const SPARES = 24;
 /** More cases than this are made again when they are needed again. */
 const MOST_KEPT = 10_000;
+const NEWLINE = 10;
+const CHUNK = 65_536;
 const SKIPPED = new Error('This case does not count');
 const UNFIT = new Error(`A filter refused ${SPARES} values in a row`);
 
@@ -237,12 +239,15 @@ module.exports = function createProperties({ blood, shared, shrinks, explore }) 
     }
     return stdout;
   };
-  /** One case at a time, because 100,000 of them as text fill the memory. */
+  /** Some cases at a time, because 100,000 of them as text fill the memory. */
   function* linesOf(bytes) {
     for (let from = 0, to; from < bytes.length; from = to + 1) {
-      to = bytes.indexOf('\n', from);
+      to = bytes.lastIndexOf(NEWLINE, from + CHUNK);
+      if (to < from) {
+        to = bytes.indexOf(NEWLINE, from);
+      }
       to = to < 0 ? bytes.length : to;
-      yield bytes.toString('latin1', from, to);
+      yield* bytes.toString('latin1', from, to).split('\n');
     }
   }
   const casesFor = (shape, seed, count) => {
