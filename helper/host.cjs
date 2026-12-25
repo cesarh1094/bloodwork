@@ -393,7 +393,7 @@ const commands = {
     builtIns?.reset();
     return outcome(failure, {
       us: micros(started),
-      expired: limit.expired,
+      expired: limit.expired || Boolean(failure && limit.stuck),
       ended,
       problems
     });

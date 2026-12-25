@@ -25,9 +25,13 @@ struct Pretend {
     other: bool
     /// Its tests ran since it was loaded.
     used: bool
+    /// They passed once more after that.
+    proven: bool
     /// It is loaded again before the next run.
     stale: bool
     new_process: bool
+    /// How many times it may hang for the full wait. None means that nobody counts.
+    waits: Option<u64>
 }
 
 fn depth(c: bloodwork.plan.Clean) -> u64 {
@@ -40,7 +44,7 @@ fn depth(c: bloodwork.plan.Clean) -> u64 {
 
 fn failed(p: Pretend, late: bool) -> bloodwork.runs.Outcome { .Failed(bloodwork.runs.Failure { index: if p.outside || late { -1 } else { 0 }, name: "it", message: "", late }) }
 
-fn Pretend.run(mut p: Pretend, on: Vec<u64>, clean: bool) -> bloodwork.runs.Outcome {
+fn Pretend.run(mut p: Pretend, on: Vec<u64>, clean: bool, short: bool) -> bloodwork.runs.Outcome {
     let slips = p.slip is .Some(0)
     p.slip = if p.slip is .Some(n) && n > 0 { .Some(n - 1) } else { .None }
     p.used = true
@@ -48,6 +52,10 @@ fn Pretend.run(mut p: Pretend, on: Vec<u64>, clean: bool) -> bloodwork.runs.Outc
     p.left = p.left - std.num.min(p.left, 1)
     if slips || worn || !clean { return failed(p, slips && p.slow) }
     if !on.contains(p.guilty) || p.effect == .Passes { return .Passed { hits: on.len(), reached: on.clone() } }
+    if p.effect == .Hangs && !short && p.waits is .Some(n) {
+        assert n > 0
+        p.waits = .Some(n - 1)
+    }
     failed(p, p.effect == .Hangs)
 }
 
@@ -58,7 +66,7 @@ layer bloodwork.runs.Runs.Pretended(move p: Pretend): bloodwork.runs.Runs {
     fn first(file: u64, path: str, cover: bool, retried: str) -> bloodwork.results.FirstRun {
         held.with { mut p =>
             let run = bloodwork.results.FirstRun.new(retried)
-            if !(p.run([], true) is .Passed { .. }) { run.blame(path, "slipped") }
+            if !(p.run([], true, false) is .Passed { .. }) { run.blame(path, "slipped") }
             if cover { run.covers = .Some([]) }
             run
         }
@@ -68,13 +76,16 @@ layer bloodwork.runs.Runs.Pretended(move p: Pretend): bloodwork.runs.Runs {
             if p.other || p.stale || p.new_process { p.used = false }
             p.other = false
             p.stale = false
-            if p.used { .InDoubt } else { .Ready }
+            if p.proven { .Proven } else if p.used { .InDoubt } else { .Fresh }
         }
     }
     fn again(c: bloodwork.runs.Case, on: Vec<u64>, tests: Vec<u64>) -> bloodwork.runs.Outcome {
         held.with { mut p =>
             if p.other { return .Passed { hits: 1, reached: [] } }
-            p.run(on, p.repeats || !p.used)
+            let was_used = p.used
+            let outcome = p.run(on, p.repeats || !p.used, c.short)
+            p.proven = p.proven || (was_used && outcome is .Passed { .. })
+            outcome
         }
     }
     fn fresh(c: bloodwork.runs.Case, on: Vec<u64>, tests: Vec<u64>) -> bloodwork.runs.Outcome {
@@ -83,7 +94,7 @@ layer bloodwork.runs.Runs.Pretended(move p: Pretend): bloodwork.runs.Runs {
             if p.new_process || c.clean is .Process { p.left = p.lasts }
             p.new_process = false
             p.stale = true
-            p.run(on, clean)
+            p.run(on, clean, c.short)
         }
     }
     fn doubt(what: bloodwork.runs.Doubt) {
@@ -96,7 +107,7 @@ layer bloodwork.runs.Runs.Pretended(move p: Pretend): bloodwork.runs.Runs {
 
 fn invented(mut t: std.Tape, slip: Option<u64>, lasts: u64) -> Pretend {
     let effect: Effect = match t.pick(3) { 0 => .Passes, 1 => .Fails, _ => .Hangs }
-    Pretend { effect, guilty: 7, needs_clean: t.pick(4), repeats: t.bool(), outside: t.bool(), slip, slow: t.bool(), lasts, left: lasts, other: t.bool(), used: t.bool(), stale: t.bool(), new_process: false }
+    Pretend { effect, guilty: 7, needs_clean: t.pick(4), repeats: t.bool(), outside: t.bool(), slip, slow: t.bool(), lasts, left: lasts, other: t.bool(), used: t.bool(), proven: false, stale: t.bool(), new_process: false, waits: .None }
 }
 
 fn case_for(mut t: std.Tape) -> bloodwork.runs.Case {
@@ -118,6 +129,18 @@ test "a bug gets the verdict it deserves, however hard its test file is to run t
             .Broken => assert needed == 3
         }
         if !(c.clean is .Unchecked | .Broken) { assert depth(c.clean) == needed }
+    }
+}
+
+test "a bug that hangs makes its tests wait in full only once, also when it was in a group" (seed: u64) {
+    let t = std.tape.fresh_biased(seed)
+    for _run in 0..200u64 {
+        let p = invented(mut t, .None, std.u64.MAX)
+        p.needs_clean = t.pick(2)
+        let c = case_for(mut t)
+        if t.bool() { c.on = [6, 7, 8] }
+        p.waits = .Some(1)
+        provide { bloodwork.runs.Runs.Pretended(move p) } { let _seen = some(mut c) }
     }
 }
 

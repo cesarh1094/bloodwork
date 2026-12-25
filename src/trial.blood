@@ -28,13 +28,16 @@ fn control(mut c: bloodwork.runs.Case) -> bool needs { bloodwork.runs.Runs } {
     false
 }
 
-/// A catch counts only if it happens twice, with a clean pass in between. Otherwise a new process decides. `seen` is the first time, if it happened already.
-fn after_reload(mut c: bloodwork.runs.Case, seen: Option<bloodwork.runs.Failure>) -> Verdict needs { bloodwork.runs.Runs } {
+/// A catch counts only if it happens twice, with a clean pass in between. Otherwise a new process decides. `seen` is the first time, if it happened already. With `hung`, the bug already had the full wait, so a short one will do.
+fn after_reload(mut c: bloodwork.runs.Case, seen: Option<bloodwork.runs.Failure>, hung: bool) -> Verdict needs { bloodwork.runs.Runs } {
     if !control(mut c) { return .Broken }
     let first = seen.clone()
-    for _round in 0..3u64 {
+    for round in 0..3u64 {
         if first is .None {
-            match bloodwork.runs.Runs.fresh(c, c.on, []) {
+            c.short = hung && round == 0 && !(c.clean is .Process)
+            let outcome = bloodwork.runs.Runs.fresh(c, c.on, [])
+            c.short = false
+            match outcome {
                 .Passed { .. } => return .Survived
                 .Failed(why) => first = .Some(why.clone())
             }
@@ -65,13 +68,14 @@ fn in_place(c: bloodwork.runs.Case) -> (bloodwork.runs.Outcome, bool) needs { bl
 /// Decides one bug. A catch counts only if the tests fail, or hang, twice with the bug and pass without it.
 pub fn one(mut c: bloodwork.runs.Case) -> Verdict needs { bloodwork.runs.Runs } {
     let seen: Option<bloodwork.runs.Failure> = .None
+    let hung = false
     let opened: bloodwork.runs.Opened = if c.reloads || !(c.reuse is .InPlace) { .Broken } else { bloodwork.runs.Runs.open(c) }
-    if opened is .Broken { return after_reload(mut c, seen) }
+    if opened is .Broken { return after_reload(mut c, seen, hung) }
     let (outcome, is_first) = in_place(c)
     match outcome {
         .Passed { hits, .. } => if hits > 0 { return .Survived }
         .Failed(why) => {
-            if is_first && opened is .Ready { seen = .Some(why.clone()) }
+            if opened is .Proven || (is_first && opened is .Fresh) { seen = .Some(why.clone()) } else { hung = why.late && why.index < 0 }
             if why.index >= 0 {
                 let only: Vec<u64> = [why.index.to_u64()]
                 if bloodwork.runs.Runs.again(c, c.on, only) is .Failed(_) {
@@ -84,7 +88,7 @@ pub fn one(mut c: bloodwork.runs.Case) -> Verdict needs { bloodwork.runs.Runs } 
         }
     }
     bloodwork.runs.Runs.doubt(.File)
-    after_reload(mut c, seen)
+    after_reload(mut c, seen, hung)
 }
 
 /// Halves these bugs until one is left that this failure comes from, and decides that one.
@@ -103,17 +107,23 @@ fn blame(mut c: bloodwork.runs.Case, why: bloodwork.runs.Failure, loads: bool) -
     .One { id: c.on[0], verdict: one(mut c) }
 }
 
-/// Tries one bug, or several at once. When several make a test fail, only one of them is decided.
+/// Tries one bug, or several at once. When several make a test fail, only one of them is decided. A group gets a short wait: who made it hang is then tried alone, with the full one.
 pub fn some(mut c: bloodwork.runs.Case) -> Seen needs { bloodwork.runs.Runs } {
     if c.on.len() == 1 { return .One { id: c.on[0], verdict: one(mut c) } }
     if !c.reloads && c.reuse is .InPlace && !(bloodwork.runs.Runs.open(c) is .Broken) {
-        match in_place(c).0 {
+        c.short = !(c.clean is .Process)
+        let outcome = in_place(c).0
+        c.short = false
+        match outcome {
             .Passed { reached, .. } => return .Passed { reached: reached.clone() }
             .Failed(why) => return blame(mut c, why, false)
         }
     }
     if !control(mut c) { return .One { id: c.on[0], verdict: .Broken } }
-    match bloodwork.runs.Runs.fresh(c, c.on, []) {
+    c.short = !(c.clean is .Process)
+    let outcome = bloodwork.runs.Runs.fresh(c, c.on, [])
+    c.short = false
+    match outcome {
         .Passed { reached, .. } => .Passed { reached: reached.clone() }
         .Failed(why) => blame(mut c, why, true)
     }

@@ -139,6 +139,7 @@ function createRunner({ defaultTimeout, onExpire, beforeTest = () => undefined }
       interrupt = reject;
       timer = realSetTimeout(async () => {
         limit.expired ||= left < own;
+        limit.stuck = true;
         limit.at = Infinity;
         await onExpire();
         reject(new Error(`Timed out: ${label}`));

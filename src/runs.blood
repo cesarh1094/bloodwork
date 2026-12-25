@@ -45,9 +45,9 @@ pub enum Outcome {
 @derive(Copy, Eq)
 pub enum Doubt { File, Process }
 
-/// Whether a file is ready to run. In doubt means that its tests ran since it was loaded, and never yet passed a second time: a failure may come from that.
+/// Whether a file is ready to run. Fresh means just loaded, proven that its tests passed a second time before. In doubt is neither: a failure may come from running twice.
 @derive(Copy, Eq)
-pub enum Opened { Broken, Ready, InDoubt }
+pub enum Opened { Broken, Fresh, Proven, InDoubt }
 
 /// Who runs tests need not know which file is loaded, or when Node must start again.
 pub service Runs {
@@ -133,8 +133,9 @@ fn Session.load(mut s: Session, c: Case, on: Vec<u64>) -> Outcome needs { std.sy
 }
 
 fn Session.open(mut s: Session, c: Case) -> Opened needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
-    if s.loaded is .Some(file) && file == c.file && !s.stale { return if s.ran && !s.repeat.contains(file) { .InDoubt } else { .Ready } }
-    if s.load(c, []) is .Passed { .. } { .Ready } else { .Broken }
+    let is_used = s.loaded is .Some(file) && file == c.file && !s.stale
+    if !is_used && !(s.load(c, []) is .Passed { .. }) { return .Broken }
+    if s.repeat.contains(c.file) { .Proven } else if s.ran { .InDoubt } else { .Fresh }
 }
 
 fn Session.run(mut s: Session, c: Case, on: Vec<u64>, tests: Vec<u64>) -> Outcome needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
