@@ -239,6 +239,7 @@ pub fn State.case_of(s: State, file: u64, covers: Vec<u64>) -> bloodwork.runs.Ca
         keep: s.keep
         clean: f.clean
         reuse: f.reuse
+        short: false
     }
 }
 
@@ -252,8 +253,7 @@ fn note(mut s: State, id: u64, verdict: bloodwork.Verdict, r#test: str, testFile
 pub fn State.tried(mut s: State, c: bloodwork.runs.Case, covers: Vec<u64>, verdict: bloodwork.trial.Verdict) {
     match verdict {
         .Survived => note(mut s, c.on[0], .Missed, "", "")
-        .Killed(why) => note(mut s, c.on[0], .Caught, why.name, c.path)
-        .Timeout => note(mut s, c.on[0], .TimedOut, "", c.path)
+        .Killed(why) => note(mut s, c.on[0], if why.late { .TimedOut } else { .Caught }, why.name, c.path)
         .Broken => s.files[c.file].broken = AGAIN
     }
     s.files[c.file].clean = c.clean

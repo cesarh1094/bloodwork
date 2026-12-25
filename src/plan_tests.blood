@@ -36,13 +36,13 @@ fn first_run(w: World, file: u64, mut t: std.Tape) -> bloodwork.results.FirstRun
     run
 }
 
-fn why(file: u64) -> bloodwork.runs.Failure { bloodwork.runs.Failure { index: 0, name: "test of file$file", message: "" } }
+fn why(file: u64, late: bool) -> bloodwork.runs.Failure { bloodwork.runs.Failure { index: 0, name: "test of file$file", message: "", late } }
 
 fn alone(w: World, c: bloodwork.runs.Case) -> bloodwork.trial.Verdict {
     if w.health[c.file] == .FailsAgain { return .Broken }
     match w.effects[c.file][c.on[0]] {
-        .Fails => .Killed(why(c.file))
-        .Hangs => .Timeout
+        .Fails => .Killed(why(c.file, false))
+        .Hangs => .Killed(why(c.file, true))
         _ => .Survived
     }
 }
@@ -52,8 +52,7 @@ fn together(w: World, c: bloodwork.runs.Case, mut t: std.Tape) -> Option<bloodwo
     if w.health[c.file] == .FailsAgain { return .None }
     let reached = [id for id in c.on if t.bool()]
     let seen = [w.effects[c.file][id] for id in reached]
-    if seen.contains(.Hangs) { return .Some(.TimedOut) }
-    if seen.contains(.Fails) { return .Some(.Failed(why(c.file))) }
+    if seen.contains(.Hangs) || seen.contains(.Fails) { return .Some(.Failed(why(c.file, seen.contains(.Hangs)))) }
     .Some(.Passed { hits: 1, reached })
 }
 
@@ -95,7 +94,7 @@ fn check_verdicts(w: World, s: State) {
         if !catching.is_empty() {
             assert catching.any({ i =>
                 let fails = w.effects[i][id] == .Fails
-                f.testFile == "file$i" && f.verdict == (if fails { .Caught } else { .TimedOut }) && f.r#test == (if fails { "test of file$i" } else { "" })
+                f.testFile == "file$i" && f.verdict == (if fails { .Caught } else { .TimedOut }) && f.r#test == "test of file$i"
             })
             continue
         }

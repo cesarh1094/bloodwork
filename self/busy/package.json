@@ -1,0 +1,6 @@
+{
+  "name": "bloodwork-self-busy",
+  "private": true,
+  "description": "One test is slow once, as on a busy computer, and one hangs with a bug and is slow to clean up. Neither may change what is said about the other bugs.",
+  "jest": { "testMatch": ["**/*.check.ts"] }
+}

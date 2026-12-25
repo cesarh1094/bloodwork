@@ -4,7 +4,6 @@ namespace bloodwork.trial
 pub enum Verdict {
     Survived
     Killed { why: bloodwork.runs.Failure }
-    Timeout
     Broken
 }
 
@@ -23,40 +22,49 @@ fn control(mut c: bloodwork.runs.Case) -> bool needs { bloodwork.runs.Runs } {
     false
 }
 
-/// A catch counts only if it happens twice, with a clean pass in between. Otherwise a new process decides.
-fn after_reload(mut c: bloodwork.runs.Case) -> Verdict needs { bloodwork.runs.Runs } {
+/// A catch counts only if it happens twice, with a clean pass in between. Otherwise a new process decides. `seen` is the first time, if it happened already.
+fn after_reload(mut c: bloodwork.runs.Case, seen: Option<bloodwork.runs.Failure>) -> Verdict needs { bloodwork.runs.Runs } {
     if !control(mut c) { return .Broken }
-    for round in 0..3u64 {
-        if round > 0 { bloodwork.runs.Runs.doubt(.Process) }
-        match bloodwork.runs.Runs.fresh(c, c.on) {
-            .Passed { .. } => return .Survived
-            .TimedOut => return .Timeout
-            .Failed(why) => {
-                let clean = bloodwork.runs.Runs.fresh(c, []) is .Passed { .. }
-                if clean && bloodwork.runs.Runs.fresh(c, c.on) is .Failed(_) { return .Killed(why.clone()) }
+    let first = seen.clone()
+    for _round in 0..3u64 {
+        if first is .None {
+            match bloodwork.runs.Runs.fresh(c, c.on) {
+                .Passed { .. } => return .Survived
+                .Failed(why) => first = .Some(why.clone())
             }
         }
+        if first is .Some(why) && bloodwork.runs.Runs.fresh(c, []) is .Passed { .. } {
+            // A new process loads everything again, and that takes its time.
+            c.short = why.late && !(c.clean is .Process)
+            let twice = bloodwork.runs.Runs.fresh(c, c.on) is .Failed(_)
+            c.short = false
+            if twice { return .Killed(why.clone()) }
+        }
+        first = .None
+        bloodwork.runs.Runs.doubt(.Process)
     }
     .Survived
 }
 
-/// Decides one bug. A catch counts only if the test fails twice with the bug and passes without it.
+/// Decides one bug. A catch counts only if the tests fail, or hang, twice with the bug and pass without it.
 pub fn one(mut c: bloodwork.runs.Case) -> Verdict needs { bloodwork.runs.Runs } {
-    if c.reloads || !(c.reuse is .InPlace) { return after_reload(mut c) }
-    if !bloodwork.runs.Runs.open(c) { return .Broken }
+    let seen: Option<bloodwork.runs.Failure> = .None
+    if c.reloads || !(c.reuse is .InPlace) || !bloodwork.runs.Runs.open(c) { return after_reload(mut c, seen) }
     match bloodwork.runs.Runs.again(c, c.on, c.tests) {
-        .TimedOut => return .Timeout
         .Passed { hits, .. } => if hits > 0 { return .Survived }
-        .Failed(why) => if why.index >= 0 {
-            let only: Vec<u64> = [why.index.to_u64()]
-            if bloodwork.runs.Runs.again(c, c.on, only) is .Failed(_) {
-                if bloodwork.runs.Runs.again(c, [], only) is .Passed { .. } { return .Killed(why.clone()) }
-                if !c.keep { c.reuse = .Reload }
+        .Failed(why) => {
+            seen = .Some(why.clone())
+            if why.index >= 0 {
+                let only: Vec<u64> = [why.index.to_u64()]
+                if bloodwork.runs.Runs.again(c, c.on, only) is .Failed(_) {
+                    if bloodwork.runs.Runs.again(c, [], only) is .Passed { .. } { return .Killed(why.clone()) }
+                    if !c.keep { c.reuse = .Reload }
+                }
             }
         }
     }
     bloodwork.runs.Runs.doubt(.File)
-    after_reload(mut c)
+    after_reload(mut c, seen)
 }
 
 /// Tries several load-time bugs at once. Passed means every reached bug survived.

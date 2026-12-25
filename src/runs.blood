@@ -3,6 +3,7 @@ namespace bloodwork.runs
 
 const GRACE_MS: u64 = 1_000
 const LIMIT_MS: u64 = 4_000
+const SHORT_MS: u64 = 500
 const HITS_FACTOR: u64 = 100
 const MAX_MEMORY: u64 = 2_500_000_000
 const LOADING: str = "loading the file"
@@ -21,18 +22,21 @@ pub struct Case {
     pub keep: bool
     pub clean: bloodwork.plan.Clean
     pub reuse: bloodwork.plan.Reuse
+    /// It ran out of time before, and passed without the bug just now. So this time it need not wait long.
+    pub short: bool
 }
 
 pub struct Failure {
     pub index: i64
     pub name: str
     pub message: str
+    /// The tests did not end in time. That can be the bug, or a computer that is busy.
+    pub late: bool
 }
 
 pub enum Outcome {
     Passed { hits: u64, reached: Vec<u64> }
     Failed { why: Failure }
-    TimedOut
 }
 
 /// What can no longer be trusted.
@@ -93,17 +97,16 @@ fn Session.doubt(mut s: Session, what: Doubt) needs { std.sys.Process, std.sys.C
     }
 }
 
-fn limit_ms(c: Case) -> u64 { LIMIT_MS + 3 * (c.run_us + c.load_us) / 1000 }
+fn limit_ms(c: Case) -> u64 { (if c.short { SHORT_MS } else { LIMIT_MS }) + 3 * (c.run_us + c.load_us) / 1000 }
 
 fn Session.send(mut s: Session, c: Case, command: bloodwork.host.Command) -> Outcome needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
-    let hit_limit = command.hitLimit
+    let most = if command.hitLimit > 0 { command.hitLimit } else { std.u64.MAX }
     match s.ask(command, (limit_ms(c) + GRACE_MS) * 1_000_000) {
-        .None => if s.host.is_full { .Failed(Failure { index: -1, name: RUNNING, message: s.host.why.clone() }) } else { .TimedOut }
-        .Some(r) => if r.expired || (hit_limit > 0 && r.hits > hit_limit) {
-            s.stale = true
-            .TimedOut
-        } else if r.failed {
-            .Failed(Failure { index: r.index, name: r.name.clone(), message: r.message.clone() })
+        .None => .Failed(Failure { index: -1, name: RUNNING, message: s.host.why.clone(), late: !s.host.is_full })
+        .Some(r) => if r.failed || r.expired || r.hits > most {
+            // Closing what still runs takes time, and the next bug should not pay for it.
+            if r.expired { s.doubt(.Process) }
+            .Failed(Failure { index: if r.expired { -1 } else { r.index }, name: r.name.clone(), message: r.message.clone(), late: r.expired || r.hits > most })
         } else {
             if r.rss > MAX_MEMORY { s.stale = true }
             .Passed { hits: r.hits, reached: r.reached.clone() }
@@ -113,12 +116,9 @@ fn Session.send(mut s: Session, c: Case, command: bloodwork.host.Command) -> Out
 
 fn Session.load(mut s: Session, c: Case, on: Vec<u64>) -> Outcome needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
     if c.clean is .Process && s.loaded is .Some(_) { s.doubt(.Process) }
-    let outcome = s.send(c, bloodwork.host.Command { op: "load", file: c.path.clone(), on: on.clone(), hitLimit: c.hits * HITS_FACTOR, vendor: c.clean is .Vendor })
-    if !s.host.is_full && outcome is .Passed { .. } | .Failed(_) {
-        s.loaded = .Some(c.file)
-        s.stale = !on.is_empty()
-    }
-    outcome
+    s.loaded = .Some(c.file)
+    s.stale = !on.is_empty()
+    s.send(c, bloodwork.host.Command { op: "load", file: c.path.clone(), on: on.clone(), hitLimit: c.hits * HITS_FACTOR, vendor: c.clean is .Vendor })
 }
 
 fn Session.open(mut s: Session, c: Case) -> bool needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {

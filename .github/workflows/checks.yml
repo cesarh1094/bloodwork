@@ -95,6 +95,14 @@ jobs:
           bloodwork mutate --workers 1 --json > "$RUNNER_TEMP/hangs.json"
           grep -q TimedOut "$RUNNER_TEMP/hangs.json"
           [ $SECONDS -lt 40 ]
+      - name: A busy computer and a slow cleanup change no verdict
+        working-directory: self/busy
+        run: |
+          mkdir -p node_modules
+          rm -f node_modules/runs.txt
+          bloodwork mutate --workers 1 --json > "$RUNNER_TEMP/busy.json"
+          grep -q '"caught":4,"missed":3,"notCovered":1,"undecided":0' "$RUNNER_TEMP/busy.json"
+          grep -q '"skipped":\[\]' "$RUNNER_TEMP/busy.json"
       - name: What a planted bug leaves behind never catches another one
         working-directory: self/leftovers
         run: |
