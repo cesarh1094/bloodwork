@@ -53,15 +53,16 @@ fn saw(w: World, c: bloodwork.runs.Case, mut t: std.Tape) -> bloodwork.trial.See
     .Passed { reached }
 }
 
+fn new_state(w: World, mut t: std.Tape) -> State { State.new(["file$i" for i in 0..w.health.len()], BUGS, t.bool()) }
+
 /// Three workers take turns in any order until the plan says it is done.
-fn played(w: World, mut t: std.Tape) -> Option<State> {
-    let s = State.new(["file$i" for i in 0..w.health.len()], BUGS, t.bool())
+fn played(w: World, move s: State, mut t: std.Tape) -> Option<State> {
     let places: Vec<Option<u64>> = [.None, .None, .None]
     let held: Vec<Task> = [.Wait, .Wait, .Wait]
     for _turn in 0..5000u64 {
         let at = t.pick(3)
         match std.mem.replace(mut held[at], .Wait) {
-            .First(file) => s.ran(file, first_run(w, file, mut t))
+            .First(file) => s.ran(file, first_run(w, file, mut t), Set.new())
             .Try { file, covers } => {
                 let c = s.case_of(file, covers)
                 let seen = saw(w, c, mut t)
@@ -111,7 +112,7 @@ test "every run ends with the right verdict on every bug" (seed: u64) {
     let t = std.tape.fresh_biased(seed)
     for _run in 0..100u64 {
         let w = invented(mut t)
-        let .Some(s) = played(w, mut t) else { assert false; return }
+        let .Some(s) = played(w, new_state(w, mut t), mut t) else { assert false; return }
         check_verdicts(w, s)
     }
 }
@@ -125,9 +126,53 @@ test "a bug is tried first where its tests are fastest" {
         run.found([bloodwork.host.Listed { name: "it", on: true }])
         run.ended(bloodwork.host.Ended { index: 0, how: .Passed, us: if file == 0 { 5000 } else { 10 }, message: "" })
         run.covers = .Some([bloodwork.host.Cover { id: 0, hits: 1, loading: false, hooked: false, tests: [0] }])
-        s.ran(file, run)
+        s.ran(file, run, Set.new())
     }
     let in_slow: Option<u64> = .Some(0)
     let .Try { file, .. } = s.next(mut in_slow) else { assert false; return }
     assert file == 1
+}
+
+test "with answers from an earlier run, or only hints from another one, every bug still gets the right verdict" (seed: u64) {
+    let t = std.tape.fresh_biased(seed)
+    for _run in 0..100u64 {
+        let before = invented(mut t)
+        let .Some(old) = played(before, new_state(before, mut t), mut t) else { assert false; return }
+        let now = invented(mut t)
+        let s = State.new(["file$i" for i in 0..now.health.len()], BUGS, t.bool())
+        for i in 0..std.num.min(before.health.len(), now.health.len()) {
+            let .Some((load_us, run_us, pasts)) = old.pasts(i) else { continue }
+            let n = bloodwork.memory.Note { path: "file$i", needs: "", reads: bloodwork.memory.Reads { files: [], env: [], loaded: [] }, load_us, run_us, pasts }
+            if t.bool() {
+                now.health[i] = before.health[i]
+                now.effects[i] = before.effects[i].clone()
+                s.recall(i, n)
+            } else {
+                s.expect(i, n)
+            }
+        }
+        let .Some(end) = played(now, move s, mut t) else { assert false; return }
+        check_verdicts(now, end)
+    }
+}
+
+test "a file that only loads a bug's code gets to try it only when no other file uses that code" {
+    for is_used in [true, false] {
+        let s = State.new(["loads", "other"], 1, false)
+        for _file in 0..2u64 {
+            let place: Option<u64> = .None
+            let .First(file) = s.next(mut place) else { assert false; return }
+            let run = bloodwork.results.FirstRun.new("")
+            let idle: Set<u64> = Set.new()
+            if file == 0 || is_used { run.covers = .Some([bloodwork.host.Cover { id: 0, hits: 1, loading: true, hooked: false, tests: [] }]) } else { run.covers = .Some([]) }
+            if file == 0 { let _new = idle.insert(0) }
+            s.ran(file, run, idle)
+        }
+        let place: Option<u64> = .None
+        let .Try { file, covers } = s.next(mut place) else { assert false; return }
+        assert file == (if is_used { 1 } else { 0 })
+        let c = s.case_of(file, covers)
+        s.tried(c, covers, .One { id: 0, verdict: .Survived })
+        assert s.next(mut place) is .Done
+    }
 }

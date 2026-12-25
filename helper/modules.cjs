@@ -1,5 +1,5 @@
 const Module = require('node:module');
-const fs = require('node:fs');
+const { statSync } = require('node:fs');
 const { basename, dirname, isAbsolute, join, parse } = require('node:path');
 const { Pending, settled } = require('./interop.cjs');
 const mocker = require('./mocks.cjs');
@@ -13,7 +13,7 @@ const resolveReal = Module._resolveFilename;
 const plainRequire = Module.prototype.require;
 const TEST_NAMES = 'describe xdescribe fdescribe it fit xit test xtest beforeAll beforeEach afterEach afterAll expect jest';
 const isFile = (path) =>
-  fs.statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
+  statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
 
 /** What a `vi.mock` factory gave, as a module that knows its own exports. */
 function asModule(value, request) {
@@ -40,6 +40,7 @@ function asModule(value, request) {
 module.exports = function createModules({
   root,
   compile,
+  looksFor,
   aliases,
   keepLoaded,
   replace,
@@ -145,7 +146,9 @@ module.exports = function createModules({
     const base = beside
       ? join(dirname(path), '__mocks__', parse(basename(path)).name)
       : join(root, '__mocks__', request);
-    return ['.ts', '.js'].map((end) => base + end).find(isFile);
+    const files = ['.ts', '.js'].map((end) => base + end);
+    files.forEach(looksFor);
+    return files.find(isFile);
   };
   const requireMock = (path, request, parent) => {
     if (!mocks.has(path)) {
@@ -253,6 +256,7 @@ module.exports = function createModules({
         vendorMocked = true;
         forget(true);
       }
+      looksFor(path);
       factories.set(path, factory);
       mocks.delete(path);
       return jest;
@@ -321,6 +325,7 @@ module.exports = function createModules({
       settled(() => __star(loadReal(request, module, false)));
     const set = (request, given) => {
       const path = resolve(request, module);
+      looksFor(path);
       const options =
         typeof given === 'function'
           ? { factory: () => given(async () => actual(request)) }

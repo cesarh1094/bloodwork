@@ -10,6 +10,9 @@ pub struct Workshop {
     pub links: bloodwork.imports.Links
     pub workers: u64
     pub options: str
+    /// What ran, and with which environment. Only its hash is kept.
+    pub version: str
+    pub env: Map<str, str>
     /// A line for people about the parts of their config that have no meaning here.
     pub unused: str
 }
@@ -30,6 +33,8 @@ struct Found {
     setup: Vec<str>
     aliases: Vec<bloodwork.settings.Alias>
     options: str
+    version: str
+    env: Map<str, str>
 }
 
 /// Asks what will run the tests about this machine and about the project's own test config.
@@ -69,6 +74,8 @@ pub fn open(given: bloodwork.settings.Settings) -> Workshop needs { std.sys.Fs, 
         workers: if settings.workers > 0 { settings.workers } else { std.num.clamp(if spare > 3 { spare - 2 } else { spare }, 1, MOST_WORKERS) }
         settings
         options: found.options.clone()
+        version: found.version.clone()
+        env: found.env.clone()
         unused: if found.unused.is_empty() { "" } else { "${found.from}: not used here: ${std.text.join(found.unused, ", ")}" }
     }
 }
@@ -92,6 +99,7 @@ pub fn Workshop.note(w: Workshop, planted: str, changed: Vec<str>, details: bool
         details
         name: name.clone()
         spots: spots.clone()
+        remember: !planted.is_empty()
         options: w.options.clone()
         settings: w.settings.clone()
         aliases: w.project.aliases.clone()

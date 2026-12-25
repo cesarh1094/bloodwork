@@ -50,6 +50,6 @@ pub fn mutants(r: bloodwork.MutationReport) -> str {
     listed(r, .Missed, "Missed: the tests still pass with this bug", mut out)
     listed(r, .NotCovered, "Not covered: no test runs this code", mut out)
     listed(r, .Undecided, "Undecided", mut out)
-    out.push_str("${r.score}% caught: ${r.caught} of ${r.mutants.len()} bugs. ${r.missed} missed, ${r.notCovered} not covered, ${r.undecided} undecided, ${seconds(r.ms)}\n")
+    out.push_str("${r.score}% caught: ${r.caught} of ${r.mutants.len()} bugs. ${r.missed} missed, ${r.notCovered} not covered, ${r.undecided} undecided, ${seconds(r.ms)}${if r.remembered == 0 { "" } else { ", ${r.remembered} remembered" }}\n")
     out.to_str() ?? ""
 }

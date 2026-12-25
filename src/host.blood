@@ -19,6 +19,8 @@ pub struct Setup {
     pub name: str
     /// Only the tests on these lines, in the files that are named here.
     pub spots: Vec<bloodwork.pick.Spot>
+    /// Say what tests depend on besides the code they import.
+    pub remember: bool
     /// What the project's Vitest or Jest config says about running a test, as JSON.
     pub options: str
     pub settings: bloodwork.settings.Settings
@@ -84,6 +86,14 @@ pub struct Reply {
     /// What went wrong in a hook.
     pub problems: Vec<bloodwork.Failure>
     pub mutants: Vec<Cover>
+    /// The files and the environment these tests looked at, and whether they started a program.
+    pub read: Vec<str>
+    pub env: Vec<str>
+    pub spawned: bool
+    /// Packages read many files and may keep them for the next test file.
+    pub many: bool
+    /// The project's own code that ran.
+    pub loaded: Vec<str>
 }
 
 /// One process that loads test files and runs the tests it is told to.

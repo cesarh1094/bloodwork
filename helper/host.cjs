@@ -11,13 +11,14 @@ const createModules = require('./modules.cjs');
 const guardNetwork = require('./network.cjs');
 const createProperties = require('./properties.cjs');
 const suites = require('./suite.cjs');
+const trace = require('./trace.cjs');
 const { ENV, createVitest, isVitestProject } = require('./vitest.cjs');
 
 const { now, fullName } = suites;
 const HOOK = 'hook';
 const CLOSE_MS = 5000;
 const root = process.cwd();
-const { settings, details, name, spots, ...built } = JSON.parse(
+const { settings, details, name, spots, remember, ...built } = JSON.parse(
   fs.readFileSync(process.argv[2], 'utf8')
 );
 const options = JSON.parse(built.options);
@@ -101,7 +102,11 @@ const loader = createLoader({ root, ...built });
 const modules = createModules({
   world,
   root,
-  compile: loader.compile,
+  compile(path) {
+    traced?.loads(path);
+    return loader.compile(path);
+  },
+  looksFor: (path) => traced?.looksFor(path),
   aliases: built.aliases,
   keepLoaded: settings.keepLoaded,
   replace: settings.replace,
@@ -124,6 +129,8 @@ for (const [key, value] of Object.entries(options.env ?? {})) {
   process.env[key] = String(value);
 }
 const environment = { ...process.env };
+const realEnv = process.env;
+const traced = remember ? trace(root) : undefined;
 const freeAll = async () => {
   if (settings.onTimeout) {
     const free = modules.load(settings.onTimeout);
@@ -204,14 +211,14 @@ async function closeBlocks() {
 }
 
 function restoreEnvironment() {
-  for (const key of Object.keys(process.env)) {
+  for (const key of Object.keys(realEnv)) {
     if (!(key in environment)) {
-      delete process.env[key];
+      delete realEnv[key];
     }
   }
   for (const [key, value] of Object.entries(environment)) {
-    if (process.env[key] !== value) {
-      process.env[key] = value;
+    if (realEnv[key] !== value) {
+      realEnv[key] = value;
     }
   }
 }
@@ -238,7 +245,12 @@ const EMPTY = {
   tests: [],
   ended: [],
   problems: [],
-  mutants: []
+  mutants: [],
+  read: [],
+  env: [],
+  spawned: false,
+  many: false,
+  loaded: []
 };
 /** The error, with only the project's own lines in its trace. */
 const readable = (error) =>
@@ -283,6 +295,7 @@ const commands = {
     planted.test = undefined;
     planted.loading = new Map();
     planted.byTest = new Map();
+    traced?.start();
     const spot = spots.find((one) => one.file === file);
     const { suite: collected, globals } = suites.createCollector(
       onCi || spot ? () => suites.linesOf(join(root, file)) : undefined
@@ -414,7 +427,7 @@ const commands = {
         }
       }
     }
-    return { mutants: [...mutants.values()] };
+    return { mutants: [...mutants.values()], ...traced?.seen() };
   },
 
   async close() {

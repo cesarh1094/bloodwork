@@ -1,4 +1,5 @@
 const { spawnSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
 const { existsSync, readFileSync, readdirSync, writeSync } = require('node:fs');
 const Module = require('node:module');
 const { cpus } = require('node:os');
@@ -291,8 +292,12 @@ async function answer() {
   }
 }
 
+/** Enough to see that a value changed, and too little to know it. */
+const hash = (text) => createHash('sha256').update(text).digest('hex').slice(0, 16);
+const outside = Object.fromEntries(Object.entries(process.env).map(([name, value]) => [name, hash(value)]));
+
 answer().then((found) => {
   const [node] = process.versions.node.split('.');
-  writeSync(1, `\n@${JSON.stringify({ node: Number(node), processors: cpus().length, ...found })}\n`);
+  writeSync(1, `\n@${JSON.stringify({ node: Number(node), processors: cpus().length, version: `${process.version} ${process.platform} ${process.arch}`, env: outside, ...found })}\n`);
   process.exit(0);
 });

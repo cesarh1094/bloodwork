@@ -196,7 +196,11 @@ fn Session.first(mut s: Session, file: u64, path: str, cover: bool, retried: str
     s.loaded = .Some(file)
     s.stale = false
     s.ran = true
-    if cover && s.ask(bloodwork.host.Command { op: "coverage" }, 60_000_000_000) is .Some(seen) { run.covers = .Some(seen.mutants.clone()) }
+    if cover && s.ask(bloodwork.host.Command { op: "coverage" }, 60_000_000_000) is .Some(seen) {
+        run.covers = .Some(seen.mutants.clone())
+        if !seen.spawned && retried.is_empty() { run.reads = .Some(bloodwork.memory.Reads { files: seen.read.clone(), env: seen.env.clone(), loaded: seen.loaded.clone() }) }
+        if seen.many { s.doubt(.Process) }
+    }
     if l.rss > MAX_MEMORY { s.doubt(.Process) }
     run
 }

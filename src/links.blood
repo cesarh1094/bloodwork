@@ -1,0 +1,127 @@
+/// Which files a test file really uses. An `index.ts` that only passes names on does not count, nor what it passes on that nobody asks for.
+namespace bloodwork.links
+
+/// One name another file exports. No name means everything.
+@derive(Eq, Hash)
+struct Use {
+    path: str
+    name: str
+}
+
+/// What a file takes from others and passes on.
+struct Face {
+    uses: Vec<Use>
+    /// Names that come from another file as they are.
+    passed: Map<str, Use>
+    /// Files it passes on whole.
+    stars: Vec<str>
+    own: Set<str>
+    /// It does nothing but pass names on.
+    is_index: bool
+}
+
+/// How an index passes a name on.
+pub struct Way {
+    pub at: str
+    pub line: str
+}
+
+pub struct Web {
+    priv faces: Map<str, Face>
+    /// Where a name that an index passes on comes from.
+    priv ways: Map<Use, Option<Use>>
+}
+
+fn whole(path: str) -> Use { Use { path: path.clone(), name: "" } }
+
+/// A file bloodwork cannot read uses all it names.
+fn plain(files: Vec<str>) -> Face { Face { uses: [whole(f) for f in files], passed: Map.new(), stars: [], own: Set.new(), is_index: false } }
+
+fn look(aliases: Vec<bloodwork.settings.Alias>, path: str, all: Vec<str>) -> Face needs { std.sys.Fs } {
+    if !bloodwork.imports.is_source(path) { return plain(all) }
+    let source = std.sys.Fs.read_text(path) ?? return plain(all)
+    let t = bloodwork.parse.read(source) ?? return plain(all)
+    let face = plain([])
+    let named: Set<str> = Set.new()
+    for m in t.imports { let _new = named.insert(bloodwork.javascript.unquoted(m.from)) }
+    for e in t.exports { if !e.from.is_empty() { let _new = named.insert(bloodwork.javascript.unquoted(e.from)) } }
+    for m in t.imports {
+        let .Some(to) = bloodwork.imports.resolve(aliases, path, bloodwork.javascript.unquoted(m.from)) else { continue }
+        if m.names.is_empty() || !m.star.is_empty() || !m.required.is_empty() { face.uses.push(whole(to)) }
+        for b in m.names { face.uses.push(Use { path: to.clone(), name: b.outer.clone() }) }
+    }
+    for e in t.exports {
+        if e.from.is_empty() {
+            for name in bloodwork.javascript.exported(t, e).items_view() { let _new = face.own.insert(name.clone()) }
+            continue
+        }
+        let .Some(to) = bloodwork.imports.resolve(aliases, path, bloodwork.javascript.unquoted(e.from)) else { continue }
+        if !e.star.is_empty() {
+            face.passed.insert(e.star.clone(), whole(to))
+        } else if e.kind is .Everything {
+            face.stars.push(to.clone())
+        } else {
+            for b in e.names { face.passed.insert(b.inner.clone(), Use { path: to.clone(), name: b.outer.clone() }) }
+        }
+    }
+    face.is_index = t.kids(t.root).all({ n => t.nodes[n].kind is .Opaque }) && t.imports.is_empty() && face.own.is_empty()
+    // A path in any other place, such as `jest.mock('./a')`, may mean all of that file.
+    for name in bloodwork.imports.quoted(aliases, source) {
+        if !named.contains(name) && bloodwork.imports.resolve(aliases, path, name) is .Some(to) { face.uses.push(whole(to)) }
+    }
+    face
+}
+
+/// Reads all these files.
+pub fn Web.new(aliases: Vec<bloodwork.settings.Alias>, links: bloodwork.imports.Links) -> Web needs { std.sys.Fs } {
+    let w = Web { faces: Map.new(), ways: Map.new() }
+    for path in links.known.keys() { w.faces.insert(path.clone(), look(aliases, path, links.known.lookup(path) ?? [])) }
+    w
+}
+
+/// Whether this file, or one it passes on whole, has this name.
+fn Web.has(w: Web, path: str, name: str, mut seen: Set<str>) -> bool {
+    if !seen.insert(path.clone()) { return false }
+    let .Some(face) = w.faces.get_view(path) else { return false }
+    face.own.contains_str(name) || face.passed.contains_str(name) || face.stars.any({ s => w.has(s, name, mut seen) })
+}
+
+/// Where an index has this name from, or none when the file itself must be read.
+fn Web.behind(w: Web, use: Use) -> Option<Use> {
+    let .Some(face) = w.faces.get_view(use.path) else { return .None }
+    if !face.is_index || use.name.is_empty() { return .None }
+    if face.passed.get_view(use.name) is .Some(u) { return .Some(u.to_owned()) }
+    let from = ""
+    for i in 0..face.stars.len() {
+        let path: str = face.stars[i].clone()
+        let seen: Set<str> = Set.new()
+        if from.is_empty() && w.has(path, use.name, mut seen) { from = path.clone() }
+    }
+    if from.is_empty() { .None } else { .Some(Use { path: from, name: use.name.clone() }) }
+}
+
+/// The files these use, themselves included, and how each name was found.
+pub fn Web.used(mut w: Web, starts: Vec<str>) -> (Vec<str>, Vec<Way>) {
+    let files: Set<str> = Set.new()
+    let ways: Vec<Way> = []
+    let seen: Set<Use> = Set.new()
+    let todo = [whole(s) for s in starts]
+    while !todo.is_empty() {
+        let use = todo.pop() ?? whole("")
+        if !seen.insert(use.clone()) { continue }
+        if !w.ways.contains(use) { w.ways.insert(use.clone(), w.behind(use)) }
+        if (w.ways.lookup(use) ?? .None) is .Some(next) {
+            ways.push(Way { at: use.path.clone(), line: "${use.path} ${use.name} ${next.path} ${next.name}" })
+            todo.push(next.clone())
+            continue
+        }
+        if !files.insert(use.path.clone()) { continue }
+        let .Some(face) = w.faces.get_view(use.path) else { continue }
+        for u in face.uses { todo.push(u.clone()) }
+        for i in 0..face.stars.len() { todo.push(Use { path: face.stars[i].clone(), name: "" }) }
+        for name in face.passed.keys() { if face.passed.get_view(name) is .Some(u) { todo.push(u.to_owned()) } }
+    }
+    let files = [f.clone() for f in files.items_view()]
+    files.sort_by_key({ f => f.clone() })
+    (files, ways)
+}

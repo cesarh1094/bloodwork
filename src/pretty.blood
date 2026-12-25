@@ -238,6 +238,7 @@ pub fn mutants(r: bloodwork.MutationReport) -> str {
     if r.missed > 0 { parts.push(red("${number(r.missed)} missed")) }
     if r.notCovered > 0 { parts.push(dim("${number(r.notCovered)} not covered")) }
     if r.undecided > 0 { parts.push(yellow("${number(r.undecided)} undecided")) }
+    if r.remembered > 0 { parts.push(dim("${number(r.remembered)} remembered")) }
     parts.push(dim(bloodwork.show.seconds(r.ms)))
     say(mut out, [std.text.join(parts, "   "), ""], "  ")
     out.to_str() ?? ""

@@ -17,6 +17,7 @@ For other programs, as JSON:
   --workers N    how many processes to use
   --runtime NAME run the tests with node, bun or deno
   --config FILE  settings to use instead of bloodwork.json
+  --fresh        with mutate: try every bug again, also where nothing changed
   --json         print a report other programs can read
   --version
 "
@@ -24,6 +25,7 @@ For other programs, as JSON:
 struct Call {
     mutate: bool = false
     json: bool = false
+    fresh: bool = false
     workers: u64 = 0
     runtime: str = ""
     config: str = bloodwork.settings.FILE
@@ -40,6 +42,7 @@ fn read_call(args: Vec<str>) -> Call fails { Problem } {
         match word {
             "mutate" if at == 0 => call.mutate = true
             "--json" => call.json = true
+            "--fresh" => call.fresh = true
             "--workers" | "-w" => {
                 call.workers = std.num.parse_u64(value) ?? 0
                 if call.workers == 0 { fail Problem { message: "$word needs a number above 0" } }
@@ -82,7 +85,7 @@ fn handle(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Clock, std.sys.
             let call = read_call(args)?
             if call.config != bloodwork.settings.FILE && !std.sys.Fs.exists(call.config)? { fail Problem { message: "There is no ${call.config}" } }
             let pretty = !call.json && bloodwork.pretty.is_wanted()
-            let options = Options { only: call.words.clone(), name: call.name.clone(), settings: bloodwork.settings.read(call.config)?, progress: !call.json, live: pretty }
+            let options = Options { only: call.words.clone(), name: call.name.clone(), fresh: call.fresh, settings: bloodwork.settings.read(call.config)?, progress: !call.json, live: pretty }
             if call.workers > 0 { options.settings.workers = call.workers }
             if !call.runtime.is_empty() { options.settings.runtime = call.runtime.clone() }
             if call.mutate {

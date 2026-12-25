@@ -1,34 +1,65 @@
 namespace bloodwork.mutation
 
-fn first_run(state: std.sync.Mutex<bloodwork.plan.State>, file: u64, keep: bool) needs { bloodwork.runs.Runs } {
-    let path = state.with { mut s => s.path(file) }
-    let run = bloodwork.trial.first(file, path, true, if keep { 3 } else { 2 })
-    state.with { mut s => s.ran(file, run) }
+/// What every worker shares.
+struct Shared {
+    state: std.sync.Mutex<bloodwork.plan.State>
+    keep: bool
+    /// The files each test file uses.
+    used: Vec<Set<str>>
+    /// The file each bug is in.
+    homes: Vec<str>
+    /// What else each test file depends on, for those that ran.
+    reads: std.sync.Mutex<Map<u64, bloodwork.memory.Reads>>
 }
 
-fn try_mutants(state: std.sync.Mutex<bloodwork.plan.State>, file: u64, covers: Vec<u64>) needs { bloodwork.runs.Runs } {
-    let c = state.with { mut s => s.case_of(file, covers) }
+/// The files with bugs whose code ran in a test, or in a hook.
+fn ran_in(covers: Vec<bloodwork.host.Cover>, homes: Vec<str>) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for c in covers { if c.hooked || !c.tests.is_empty() { let _new = out.insert(homes[c.id].clone()) } }
+    out
+}
+
+fn first_run(s: Shared, file: u64) needs { bloodwork.runs.Runs } {
+    let path = s.state.with { mut p => p.path(file) }
+    let run = bloodwork.trial.first(file, path, true, if s.keep { 3 } else { 2 })
+    let covers = run.covers.clone() ?? []
+    let ran = ran_in(covers, s.homes)
+    let idle: Set<u64> = Set.new()
+    for i in 0..covers.len() {
+        let home = s.homes[covers[i].id].clone()
+        if !ran.contains(home) && !s.used[file].contains(home) { let _new = idle.insert(i) }
+    }
+    if run.reads is .Some(seen) {
+        let files = seen.files.clone()
+        for home in ran.items_view() { if !s.used[file].contains_str(home) { files.push(home.clone()) } }
+        s.reads.with { mut r => r.insert(file, bloodwork.memory.Reads { files: files.clone(), ..seen.clone() }) }
+    }
+    s.state.with { mut p => p.ran(file, run, idle) }
+}
+
+fn try_mutants(s: Shared, file: u64, covers: Vec<u64>) needs { bloodwork.runs.Runs } {
+    let c = s.state.with { mut p => p.case_of(file, covers) }
     let seen = bloodwork.trial.some(mut c)
-    state.with { mut s => s.tried(c, covers, seen) }
+    s.state.with { mut p => p.tried(c, covers, seen) }
 }
 
-fn work(state: std.sync.Mutex<bloodwork.plan.State>, keep: bool) needs { bloodwork.runs.Runs, std.sys.Clock } {
+fn work(s: Shared) needs { bloodwork.runs.Runs, std.sys.Clock } {
     let current: Option<u64> = .None
     loop {
         let task: bloodwork.plan.Task = .Wait
-        state.with { mut s => task = s.next(mut current) }
+        s.state.with { mut p => task = p.next(mut current) }
         match task {
             .Done => break
             .Wait => std.time.sleep(std.time.millis(5))
-            .First(file) => first_run(state, file, keep)
-            .Try { file, covers } => try_mutants(state, file, covers)
+            .First(file) => first_run(s, file)
+            .Try { file, covers } => try_mutants(s, file, covers)
         }
     }
 }
 
 fn count(mutants: Vec<bloodwork.Mutant>, wanted: Vec<bloodwork.Verdict>) -> u64 { [m.id.len() for m in mutants if wanted.contains(m.verdict)].len() }
 
-fn report(s: bloodwork.plan.State, garden: bloodwork.plant.Garden, ms: u64) -> bloodwork.MutationReport {
+fn report(s: bloodwork.plan.State, garden: bloodwork.plant.Garden, remembered: u64, ms: u64) -> bloodwork.MutationReport {
     let found = s.verdicts()
     let mutants = [bloodwork.Mutant {
         id: garden.mutants[i].id.clone()
@@ -51,6 +82,7 @@ fn report(s: bloodwork.plan.State, garden: bloodwork.plant.Garden, ms: u64) -> b
         missed: count(mutants, [.Missed])
         notCovered: count(mutants, [.NotCovered])
         undecided: count(mutants, [.Undecided])
+        remembered
         ms
         mutants
         skipped
@@ -117,12 +149,65 @@ pub fn all(o: bloodwork.Options) -> bloodwork.MutationReport needs { std.sys.Pro
 
     let files = [t.clone() for t in tests if w.links.reached([t.clone()]).any({ f => garden.sources.contains_str(f) })]
     bloodwork.suite.by_time(mut files)
-    let state = std.sync.Mutex.new(bloodwork.plan.State.new(files, garden.mutants.len(), o.settings.keepHooks))
+    let web = bloodwork.links.Web.new(w.project.aliases, w.links)
+    let memory = bloodwork.memory.open(w, garden, web.used(w.settings.keepLoaded).0, o.only, o.fresh)?
+    let always = [std.path.normalize(p) for p in w.settings.setup]
+    for p in w.settings.replace.values() { always.push(std.path.normalize(p)) }
+    let plan = bloodwork.plan.State.new(files, garden.mutants.len(), o.settings.keepHooks)
+    let code: Vec<Vec<str>> = []
+    let ways: Vec<Vec<bloodwork.links.Way>> = []
+    let anywhere: Set<str> = Set.new()
+    for path in files {
+        let starts = always.clone()
+        starts.push(path.clone())
+        let (uses, how) = web.used(starts)
+        for f in uses { let _new = anywhere.insert(f.clone()) }
+        code.push(uses)
+        ways.push(how)
+    }
+    let strays: Vec<Vec<str>> = []
+    let old: Map<u64, bloodwork.memory.Reads> = Map.new()
+    for i in 0..files.len() {
+        // Bugs that no test file uses are tried wherever their code loads.
+        strays.push([f.clone() for f in w.links.reached([files[i].clone()]) if garden.sources.contains(f) && !anywhere.contains(f)])
+        let .Some(n) = memory.note(files[i]) else { continue }
+        if n.needs == memory.needs(code[i], strays[i], ways[i], n.reads) {
+            plan.recall(i, n)
+            old.insert(i, n.reads.clone())
+        } else {
+            plan.expect(i, n)
+        }
+    }
+    let remembered = plan.decided()
+    let shared = Shared {
+        state: std.sync.Mutex.new(move plan)
+        keep: o.settings.keepHooks
+        used: [set_of(uses) for uses in code]
+        homes: [m.file.clone() for m in garden.mutants]
+        reads: std.sync.Mutex.new(old)
+    }
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for i in 1..=w.workers { tasks.push_linear(fork { provide { bloodwork.runs.Runs.Node(w.settings.runtime, setup, i) } { work(state, o.settings.keepHooks) } }) }
-        if o.progress { tasks.push_linear(fork { watch(state, o.live) }) }
+        for i in 1..=w.workers { tasks.push_linear(fork { provide { bloodwork.runs.Runs.Node(w.settings.runtime, setup, i) } { work(shared) } }) }
+        if o.progress { tasks.push_linear(fork { watch(shared.state, o.live) }) }
         Vec.drain_with(move tasks) { move task => std.tasks.Task.join_ok(move task) }
     }
-    report(std.sync.Mutex.into_inner(move state), garden, (std.sys.Clock.now() - started) / 1_000_000)
+    let Shared { state, reads, .. } = move shared
+    let end = std.sync.Mutex.into_inner(move state)
+    let seen = std.sync.Mutex.into_inner(move reads)
+    let notes: Vec<bloodwork.memory.Note> = []
+    for i in 0..files.len() {
+        let .Some(r) = seen.lookup(i) else { continue }
+        let .Some((load_us, run_us, pasts)) = end.pasts(i) else { continue }
+        if !memory.is_current(code[i]) || !memory.is_current(strays[i]) { continue }
+        notes.push(bloodwork.memory.Note { path: files[i].clone(), needs: memory.needs(code[i], strays[i], ways[i], r), reads: r, load_us, run_us, pasts })
+    }
+    memory.save(notes)?
+    report(end, garden, remembered, (std.sys.Clock.now() - started) / 1_000_000)
+}
+
+fn set_of(paths: Vec<str>) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for p in paths { let _new = out.insert(p.clone()) }
+    out
 }

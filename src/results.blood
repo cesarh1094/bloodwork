@@ -18,13 +18,15 @@ pub struct FirstRun {
     pub problems: Vec<bloodwork.Failure>
     /// Which tests reach which bugs. None when Node was not asked or did not say.
     pub covers: Option<Vec<bloodwork.host.Cover>>
+    /// What else these tests depend on. None when nobody can say.
+    pub reads: Option<bloodwork.memory.Reads>
     pub load_us: u64
     pub run_us: u64
     /// Why the first try failed, when a later one decided.
     pub retried: str
 }
 
-pub fn FirstRun.new(retried: str) -> FirstRun { FirstRun { tests: [], problems: [], covers: .None, load_us: 0, run_us: 0, retried: retried.clone() } }
+pub fn FirstRun.new(retried: str) -> FirstRun { FirstRun { tests: [], problems: [], covers: .None, reads: .None, load_us: 0, run_us: 0, retried: retried.clone() } }
 
 pub fn FirstRun.blame(mut r: FirstRun, name: str, message: str) { r.problems.push(bloodwork.Failure { name: name.clone(), message: message.clone() }) }
 

@@ -281,7 +281,7 @@ fn lift_vitest(t: bloodwork.tree.Tree, mut w: Work) {
     w.first.push(calls)
 }
 
-fn unquoted(text: str) -> str { text[1..text.len() - 1].clone() }
+pub fn unquoted(text: str) -> str { text[1..text.len() - 1].clone() }
 
 /// A readable name for a module, for the error messages people see.
 fn alias(from: str, number: u64) -> str {
@@ -379,6 +379,17 @@ fn write_imports(t: bloodwork.tree.Tree, interop: bool, exported: Set<str>, mut 
             w.put(m.start, m.end, text)
         }
     }
+}
+
+/// The names this gives to other files.
+pub fn exported(t: bloodwork.tree.Tree, e: bloodwork.tree.Export) -> Set<str> {
+    let names: Set<str> = Set.new()
+    match e.kind {
+        .Declared => if is_variables(t, e.kid) { pattern_names(t, e.kid, mut names) } else { let _new = names.insert(t.mark(e.kid)) }
+        .Listed => for b in e.names { let _new = names.insert(b.inner.clone()) }
+        _ => { let _new = names.insert("default") }
+    }
+    names
 }
 
 fn write_exports(t: bloodwork.tree.Tree, interop: bool, own: Set<str>, mut w: Work) {

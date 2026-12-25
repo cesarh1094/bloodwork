@@ -110,6 +110,8 @@ jobs:
           grep -E "Object.hasOwn\(value, name\) +-> +true" "$RUNNER_TEMP/leftovers.txt"
       - name: What it keeps between runs never hides a change
         run: checks/same-after-changes.sh
+      - name: A remembered answer is the one it would find now
+        run: node checks/same-as-fresh.cjs
       - name: A config that picks no test file
         working-directory: self/none
         run: bloodwork && exit 1 || [ $? = 2 ]

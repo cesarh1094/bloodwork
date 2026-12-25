@@ -3,6 +3,9 @@ const { inspect } = require('node:util');
 const { WORDS, draw, scramble } = require('./draw.cjs');
 const strict = require('./strict.cjs');
 
+/** Taken now, so `trace.cjs` sees only what the tests ask for. */
+const { env } = process;
+
 const SHRINK_TRIES = 256;
 /** A filter runs here, not in Blood, so each filtered value comes with spares. */
 const SPARES = 24;
@@ -231,6 +234,7 @@ module.exports = function createProperties({ blood, shared, shrinks, explore }) 
 
   const ask = (verb, request) => {
     const { status, stdout, stderr } = spawnSync(blood, [`bloodwork:${verb}`], {
+      env,
       input: JSON.stringify(request),
       maxBuffer: 1 << 28
     });

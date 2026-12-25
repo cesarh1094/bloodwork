@@ -1,5 +1,7 @@
 const { spawnSync } = require('node:child_process');
-const fs = require('node:fs');
+// Taken now, so `trace.cjs` sees only what the tests ask for.
+const { fstatSync, openSync, readFileSync, readSync, statSync } = require('node:fs');
+const { env } = process;
 const { join, relative } = require('node:path');
 const vm = require('node:vm');
 const { isStill } = require('./runtime.cjs');
@@ -10,18 +12,18 @@ const WRAPPER = 'exports, require, module, __filename, __dirname, jest';
 function openPack(path) {
   let file;
   try {
-    file = fs.openSync(path);
+    file = openSync(path);
   } catch {
     return { find: () => undefined };
   }
   const read = (at, size) => {
     const bytes = Buffer.allocUnsafe(size);
     for (let got = 0, more = 1; got < size && more; got += more) {
-      more = fs.readSync(file, bytes, got, size - got, at + got);
+      more = readSync(file, bytes, got, size - got, at + got);
     }
     return bytes.toString();
   };
-  const [size] = read(0, Math.min(20, fs.fstatSync(file).size)).split('\n');
+  const [size] = read(0, Math.min(20, fstatSync(file).size)).split('\n');
   const start = size.length + 1 + Number(size);
   const { files } = JSON.parse(read(size.length + 1, Number(size)));
   const known = new Map(
@@ -30,7 +32,7 @@ function openPack(path) {
   return {
     find(name, path) {
       const one = known.get(name);
-      const now = one && fs.statSync(path, { bigint: true, throwIfNoEntry: false });
+      const now = one && statSync(path, { bigint: true, throwIfNoEntry: false });
       return now && isStill(one.stamp, now) ? one : undefined;
     },
     text: ({ at, size }) => read(start + at, size)
@@ -45,6 +47,7 @@ module.exports = function createLoader({ root, pack, planted, changed, blood }) 
 
   const translate = (path) => {
     const { status, stdout, stderr } = spawnSync(blood, ['bloodwork:js', path], {
+      env,
       encoding: 'utf8',
       maxBuffer: 1 << 28
     });
@@ -56,7 +59,7 @@ module.exports = function createLoader({ root, pack, planted, changed, blood }) 
   const codeOf = (path) => {
     const name = relative(root, path);
     if (withBugs.has(name)) {
-      return fs.readFileSync(join(root, planted, `${name}.js`), 'utf8');
+      return readFileSync(join(root, planted, `${name}.js`), 'utf8');
     }
     const found = packed.find(name, path);
     return found ? packed.text(found) : translate(path);

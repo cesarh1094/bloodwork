@@ -223,6 +223,7 @@ module.exports = ({
 };
 "#### },
         File { name: "config.cjs", text: r####"const { spawnSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
 const { existsSync, readFileSync, readdirSync, writeSync } = require('node:fs');
 const Module = require('node:module');
 const { cpus } = require('node:os');
@@ -515,9 +516,13 @@ async function answer() {
   }
 }
 
+/** Enough to see that a value changed, and too little to know it. */
+const hash = (text) => createHash('sha256').update(text).digest('hex').slice(0, 16);
+const outside = Object.fromEntries(Object.entries(process.env).map(([name, value]) => [name, hash(value)]));
+
 answer().then((found) => {
   const [node] = process.versions.node.split('.');
-  writeSync(1, `\n@${JSON.stringify({ node: Number(node), processors: cpus().length, ...found })}\n`);
+  writeSync(1, `\n@${JSON.stringify({ node: Number(node), processors: cpus().length, version: `${process.version} ${process.platform} ${process.arch}`, env: outside, ...found })}\n`);
   process.exit(0);
 });
 "#### },
@@ -1520,13 +1525,14 @@ const createModules = require('./modules.cjs');
 const guardNetwork = require('./network.cjs');
 const createProperties = require('./properties.cjs');
 const suites = require('./suite.cjs');
+const trace = require('./trace.cjs');
 const { ENV, createVitest, isVitestProject } = require('./vitest.cjs');
 
 const { now, fullName } = suites;
 const HOOK = 'hook';
 const CLOSE_MS = 5000;
 const root = process.cwd();
-const { settings, details, name, spots, ...built } = JSON.parse(
+const { settings, details, name, spots, remember, ...built } = JSON.parse(
   fs.readFileSync(process.argv[2], 'utf8')
 );
 const options = JSON.parse(built.options);
@@ -1610,7 +1616,11 @@ const loader = createLoader({ root, ...built });
 const modules = createModules({
   world,
   root,
-  compile: loader.compile,
+  compile(path) {
+    traced?.loads(path);
+    return loader.compile(path);
+  },
+  looksFor: (path) => traced?.looksFor(path),
   aliases: built.aliases,
   keepLoaded: settings.keepLoaded,
   replace: settings.replace,
@@ -1633,6 +1643,8 @@ for (const [key, value] of Object.entries(options.env ?? {})) {
   process.env[key] = String(value);
 }
 const environment = { ...process.env };
+const realEnv = process.env;
+const traced = remember ? trace(root) : undefined;
 const freeAll = async () => {
   if (settings.onTimeout) {
     const free = modules.load(settings.onTimeout);
@@ -1713,14 +1725,14 @@ async function closeBlocks() {
 }
 
 function restoreEnvironment() {
-  for (const key of Object.keys(process.env)) {
+  for (const key of Object.keys(realEnv)) {
     if (!(key in environment)) {
-      delete process.env[key];
+      delete realEnv[key];
     }
   }
   for (const [key, value] of Object.entries(environment)) {
-    if (process.env[key] !== value) {
-      process.env[key] = value;
+    if (realEnv[key] !== value) {
+      realEnv[key] = value;
     }
   }
 }
@@ -1747,7 +1759,12 @@ const EMPTY = {
   tests: [],
   ended: [],
   problems: [],
-  mutants: []
+  mutants: [],
+  read: [],
+  env: [],
+  spawned: false,
+  many: false,
+  loaded: []
 };
 /** The error, with only the project's own lines in its trace. */
 const readable = (error) =>
@@ -1792,6 +1809,7 @@ const commands = {
     planted.test = undefined;
     planted.loading = new Map();
     planted.byTest = new Map();
+    traced?.start();
     const spot = spots.find((one) => one.file === file);
     const { suite: collected, globals } = suites.createCollector(
       onCi || spot ? () => suites.linesOf(join(root, file)) : undefined
@@ -1923,7 +1941,7 @@ const commands = {
         }
       }
     }
-    return { mutants: [...mutants.values()] };
+    return { mutants: [...mutants.values()], ...traced?.seen() };
   },
 
   async close() {
@@ -2053,7 +2071,9 @@ Object.assign(globalThis, {
 module.exports = { Pending, settled };
 "#### },
         File { name: "load.cjs", text: r####"const { spawnSync } = require('node:child_process');
-const fs = require('node:fs');
+// Taken now, so `trace.cjs` sees only what the tests ask for.
+const { fstatSync, openSync, readFileSync, readSync, statSync } = require('node:fs');
+const { env } = process;
 const { join, relative } = require('node:path');
 const vm = require('node:vm');
 const { isStill } = require('./runtime.cjs');
@@ -2064,18 +2084,18 @@ const WRAPPER = 'exports, require, module, __filename, __dirname, jest';
 function openPack(path) {
   let file;
   try {
-    file = fs.openSync(path);
+    file = openSync(path);
   } catch {
     return { find: () => undefined };
   }
   const read = (at, size) => {
     const bytes = Buffer.allocUnsafe(size);
     for (let got = 0, more = 1; got < size && more; got += more) {
-      more = fs.readSync(file, bytes, got, size - got, at + got);
+      more = readSync(file, bytes, got, size - got, at + got);
     }
     return bytes.toString();
   };
-  const [size] = read(0, Math.min(20, fs.fstatSync(file).size)).split('\n');
+  const [size] = read(0, Math.min(20, fstatSync(file).size)).split('\n');
   const start = size.length + 1 + Number(size);
   const { files } = JSON.parse(read(size.length + 1, Number(size)));
   const known = new Map(
@@ -2084,7 +2104,7 @@ function openPack(path) {
   return {
     find(name, path) {
       const one = known.get(name);
-      const now = one && fs.statSync(path, { bigint: true, throwIfNoEntry: false });
+      const now = one && statSync(path, { bigint: true, throwIfNoEntry: false });
       return now && isStill(one.stamp, now) ? one : undefined;
     },
     text: ({ at, size }) => read(start + at, size)
@@ -2099,6 +2119,7 @@ module.exports = function createLoader({ root, pack, planted, changed, blood }) 
 
   const translate = (path) => {
     const { status, stdout, stderr } = spawnSync(blood, ['bloodwork:js', path], {
+      env,
       encoding: 'utf8',
       maxBuffer: 1 << 28
     });
@@ -2110,7 +2131,7 @@ module.exports = function createLoader({ root, pack, planted, changed, blood }) 
   const codeOf = (path) => {
     const name = relative(root, path);
     if (withBugs.has(name)) {
-      return fs.readFileSync(join(root, planted, `${name}.js`), 'utf8');
+      return readFileSync(join(root, planted, `${name}.js`), 'utf8');
     }
     const found = packed.find(name, path);
     return found ? packed.text(found) : translate(path);
@@ -2404,7 +2425,7 @@ module.exports = {
 };
 "#### },
         File { name: "modules.cjs", text: r####"const Module = require('node:module');
-const fs = require('node:fs');
+const { statSync } = require('node:fs');
 const { basename, dirname, isAbsolute, join, parse } = require('node:path');
 const { Pending, settled } = require('./interop.cjs');
 const mocker = require('./mocks.cjs');
@@ -2418,7 +2439,7 @@ const resolveReal = Module._resolveFilename;
 const plainRequire = Module.prototype.require;
 const TEST_NAMES = 'describe xdescribe fdescribe it fit xit test xtest beforeAll beforeEach afterEach afterAll expect jest';
 const isFile = (path) =>
-  fs.statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
+  statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
 
 /** What a `vi.mock` factory gave, as a module that knows its own exports. */
 function asModule(value, request) {
@@ -2445,6 +2466,7 @@ function asModule(value, request) {
 module.exports = function createModules({
   root,
   compile,
+  looksFor,
   aliases,
   keepLoaded,
   replace,
@@ -2550,7 +2572,9 @@ module.exports = function createModules({
     const base = beside
       ? join(dirname(path), '__mocks__', parse(basename(path)).name)
       : join(root, '__mocks__', request);
-    return ['.ts', '.js'].map((end) => base + end).find(isFile);
+    const files = ['.ts', '.js'].map((end) => base + end);
+    files.forEach(looksFor);
+    return files.find(isFile);
   };
   const requireMock = (path, request, parent) => {
     if (!mocks.has(path)) {
@@ -2658,6 +2682,7 @@ module.exports = function createModules({
         vendorMocked = true;
         forget(true);
       }
+      looksFor(path);
       factories.set(path, factory);
       mocks.delete(path);
       return jest;
@@ -2726,6 +2751,7 @@ module.exports = function createModules({
       settled(() => __star(loadReal(request, module, false)));
     const set = (request, given) => {
       const path = resolve(request, module);
+      looksFor(path);
       const options =
         typeof given === 'function'
           ? { factory: () => given(async () => actual(request)) }
@@ -2957,6 +2983,9 @@ const { inspect } = require('node:util');
 const { WORDS, draw, scramble } = require('./draw.cjs');
 const strict = require('./strict.cjs');
 
+/** Taken now, so `trace.cjs` sees only what the tests ask for. */
+const { env } = process;
+
 const SHRINK_TRIES = 256;
 /** A filter runs here, not in Blood, so each filtered value comes with spares. */
 const SPARES = 24;
@@ -3185,6 +3214,7 @@ module.exports = function createProperties({ blood, shared, shrinks, explore }) 
 
   const ask = (verb, request) => {
     const { status, stdout, stderr } = spawnSync(blood, [`bloodwork:${verb}`], {
+      env,
       input: JSON.stringify(request),
       maxBuffer: 1 << 28
     });
@@ -4571,6 +4601,132 @@ module.exports = {
   mockedTime: () => (faking ? new RealDate(now) : null)
 };
 "#### },
+        File { name: "trace.cjs", text: r####"const childProcess = require('node:child_process');
+const fs = require('node:fs');
+const { isAbsolute, join, relative, resolve, sep } = require('node:path');
+const { fileURLToPath } = require('node:url');
+
+const READS =
+  'access accessSync createReadStream existsSync lstat lstatSync open openSync opendir opendirSync readFile readFileSync readdir readdirSync stat statSync';
+const STARTS = 'exec execFile execFileSync execSync fork spawn spawnSync';
+/** A package that read more files than this in one test file gets a new process, so the next test files do not depend on them. */
+const MANY = 20;
+
+function wrap(owner, names, before) {
+  for (const name of names.split(' ')) {
+    const real = owner[name];
+    if (typeof real === 'function') {
+      const wrapped = function (...args) {
+        before(args[0]);
+        return Reflect.apply(real, this, args);
+      };
+      owner[name] = Object.defineProperties(wrapped, Object.getOwnPropertyDescriptors(real));
+    }
+  }
+}
+
+/** Whether the project's own code asks. A package may keep what it read, and give it to later test files. */
+function byProject(root) {
+  const { stackTraceLimit } = Error;
+  Error.stackTraceLimit = 30;
+  const lines = String(new Error().stack).split('\n').slice(1);
+  Error.stackTraceLimit = stackTraceLimit;
+  const outside = lines.find((line) => line.includes(sep) && !line.includes('node:') && !line.includes(__dirname));
+  return Boolean(outside?.includes(root + sep)) && !outside.includes(join(sep, 'node_modules', sep));
+}
+
+/** Notes what tests depend on besides the code they import: files they read, the environment, and programs they start. */
+module.exports = function trace(root) {
+  const kept = { files: new Set(), env: new Set() };
+  let own;
+  let before;
+  let loaded;
+  let spawned;
+  const start = () => {
+    own = { files: new Set(), env: new Set() };
+    before = kept.files.size;
+    loaded = new Set();
+    spawned = false;
+  };
+  start();
+  const note = (kind, name) => {
+    if (!kept[kind].has(name)) {
+      (byProject(root) ? own : kept)[kind].add(name);
+    }
+  };
+  /** Only what is in the project counts. The lock file speaks for packages. */
+  const nameOf = (path) => {
+    const name = relative(root, resolve(path)) || '.';
+    return name.startsWith('..') || isAbsolute(name) || name.split(sep).includes('node_modules') ? undefined : name;
+  };
+  const read = (path) => {
+    if (typeof path === 'string' || path instanceof URL) {
+      const name = nameOf(typeof path === 'string' ? path : fileURLToPath(path));
+      if (name) {
+        note('files', name);
+      }
+    }
+  };
+  wrap(fs, READS, read);
+  wrap(fs.promises, READS, read);
+  wrap(childProcess, STARTS, () => {
+    spawned = true;
+  });
+  const asked = (name) => {
+    if (typeof name === 'string') {
+      note('env', name);
+    }
+  };
+  // The names Object.keys() is about to look at. It does not ask for what is in them.
+  let listed = [];
+  process.env = new Proxy(process.env, {
+    get(target, name) {
+      asked(name);
+      return target[name];
+    },
+    // Without this, setting a variable goes through a door that process.env keeps shut.
+    set(target, name, value) {
+      target[name] = value;
+      return true;
+    },
+    ownKeys(target) {
+      note('env', '*');
+      const names = Reflect.ownKeys(target);
+      listed = [...names].reverse();
+      return names;
+    },
+    has(target, name) {
+      asked(name);
+      return name in target;
+    },
+    getOwnPropertyDescriptor(target, name) {
+      if (listed.at(-1) === name) {
+        listed.pop();
+      } else {
+        asked(name);
+      }
+      return Reflect.getOwnPropertyDescriptor(target, name);
+    }
+  });
+  return {
+    start,
+    loads: (path) => loaded.add(relative(root, path)),
+    /** A mock needs the file it stands in for, also when that never loads. */
+    looksFor(path) {
+      if (isAbsolute(path) && nameOf(path)) {
+        own.files.add(nameOf(path));
+      }
+    },
+    seen: () => ({
+      read: [...kept.files, ...own.files],
+      env: [...kept.env, ...own.env],
+      spawned,
+      loaded: [...loaded],
+      many: kept.files.size - before > MANY
+    })
+  };
+};
+"#### },
         File { name: "vitest-expect.cjs", text: r####"const { parts, same } = require('./expect.cjs');
 const createSnapshots = require('./snapshots.cjs');
 const strict = require('./strict.cjs');
@@ -5751,7 +5907,7 @@ function clearsMocks(root) {
 
 /** `import.meta.env`: the environment, with real booleans for `DEV` and its friends. */
 const environment = new Proxy(process.env, {
-  get: (env, key) => (SWITCHES.includes(key) ? Boolean(env[key]) : env[key])
+  get: (_env, key) => (SWITCHES.includes(key) ? Boolean(process.env[key]) : process.env[key])
 });
 
 /** Asks again until `works` accepts the answer, or time is up. */

@@ -41,7 +41,7 @@ function clearsMocks(root) {
 
 /** `import.meta.env`: the environment, with real booleans for `DEV` and its friends. */
 const environment = new Proxy(process.env, {
-  get: (env, key) => (SWITCHES.includes(key) ? Boolean(env[key]) : env[key])
+  get: (_env, key) => (SWITCHES.includes(key) ? Boolean(process.env[key]) : process.env[key])
 });
 
 /** Asks again until `works` accepts the answer, or time is up. */

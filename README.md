@@ -41,6 +41,7 @@ bloodwork cart:12               # the test on line 12
 bloodwork --name "free shipping" # tests with this text in their name
 bloodwork mutate src/cart.ts    # plant bugs in one file or folder
 bloodwork mutate src/cart.ts#total,shipping   # only in these functions
+bloodwork mutate --fresh        # forget the last answers, try every bug again
 bloodwork --json                # a report for other programs
 ```
 
@@ -138,10 +139,17 @@ for m in report.mutants { if m.verdict is .Missed { std.sys.Stdio.eprintln("${m.
 3. The first run of each test file shows which tests reach which bug. Only those run again.
 4. Where tests are slow, it tries several bugs at once. All pass: one run did the work of many. One fails: it looks for the bug that did it. One bug can hide another, so a bug counts as missed only after it passed alone, or in groups that share no other bug.
 5. A catch counts when a test fails, or takes too long, twice with the bug and passes without it in between.
+6. It remembers the answers in `node_modules/.cache/bloodwork`. The next `mutate` tries only the bugs whose test files could give another answer.
 
 Tests are JavaScript, so something has to run them: a small helper (`helper/*.cjs`) does that inside Node, Bun or Deno. It is built into the program.
 
 Every process may use 1.5 GB of memory at first. A test file that needs more gets it: it runs again without that limit.
+
+### What it remembers
+
+A test file keeps its answers while all of this is the same: the test, the code it uses by name, the files and environment variables it read, your settings, the lock file, bloodwork and Node. A test file that starts another program is always tried again.
+
+It cannot see everything. A test that depends on the clock, on random values, on what is in a database, or on something a file does while loading that nobody imports by name, can keep an old answer. `--fresh` tries everything again. On CI, keep the folder with your cache step to get the same speed there.
 
 ## Limits
 
@@ -177,6 +185,7 @@ npx vitest run --root .                 # matchers and fake timers, against Vite
 node same-bugs.cjs ../example/src/cart.ts        # planted bugs, against Stryker
 node same-javascript.cjs ../example/src/cart.ts  # JavaScript, against TypeScript
 ./same-after-changes.sh                 # an edit is never missed between two runs
+node same-as-fresh.cjs                  # a remembered answer is the one it would find now
 ./same-in-runtime.sh bun                # its own tests, in Bun or Deno
 ```
 
