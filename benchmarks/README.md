@@ -134,7 +134,7 @@ Both tried 3,232 of the same bugs, and gave the same answer for 3,232 of them.
 - We made bloodwork, and we chose the last three comparisons. Rstest's makers chose the first.
 - "Kept apart" is not the same everywhere. Rstest and Vitest start a new process for each file. With `vmForks` they reuse processes, and environment variables can leak from file to file. bloodwork reuses processes too, and installed packages stay loaded. When a test fails because of that, it runs again in a new process.
 - bloodwork does less. No browser, no JSX, no coverage report: see its [limits](../README.md#limits).
-- GitHub's machines are shared, so times swing from run to run. Rstest's own numbers come out within a quarter of what its makers published.
+- GitHub's machines are shared, so times swing from run to run. Rstest's own numbers come out within a quarter of what its makers published. GitHub deletes the raw files after 90 days.
 
 ## Run it yourself
 
