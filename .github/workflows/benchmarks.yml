@@ -1,0 +1,70 @@
+name: benchmarks
+
+on:
+  workflow_dispatch:
+  push:
+    branches-ignore: [main]
+    paths:
+      - .github/workflows/benchmarks.yml
+      - benchmarks/own.mjs
+      - benchmarks/package-lock.json
+      - benchmarks/rstest.patch
+      - benchmarks/rstest.sh
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmarks-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+    working-directory: benchmarks
+
+jobs:
+  rstest:
+    name: Rstest's ${{ matrix.case }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [minimal-node, startup, many-files, module-graph, backend, barrel]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.13.0
+      - run: npm install --global pnpm@11.6.0
+      - run: ./rstest.sh ${{ matrix.case }}
+      - run: cat work/rstest-benchmarks/results/*/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: rstest-${{ matrix.case }}
+          path: benchmarks/work/rstest-benchmarks/results/*/result.json
+
+  own:
+    name: ${{ matrix.what }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { what: library, rounds: 5 }
+          - { what: random, rounds: 5 }
+          - { what: bugs, rounds: 1 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.13.0
+      - run: npm ci
+      - run: node own.mjs ${{ matrix.what }} ${{ matrix.rounds }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.what }}
+          path: benchmarks/work/${{ matrix.what }}.json

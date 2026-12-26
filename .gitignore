@@ -2,4 +2,5 @@
 .bloodwork/
 node_modules/
 build/
+benchmarks/work/
 *.tgz
