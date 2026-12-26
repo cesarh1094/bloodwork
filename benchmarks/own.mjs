@@ -95,12 +95,18 @@ const runners = [
 ];
 
 const caught = new Set(['Caught', 'TimedOut', 'Killed', 'Timeout', 'RuntimeError']);
-const spot = (file, line, column, text) => JSON.stringify([file, line, column, text.trim()]);
+const spot = (file, line, column, was, now) => JSON.stringify([file, line, column, was.replace(/\s+/g, ''), now.replace(/\s+/g, '')]);
+const between = (source, { start, end }) => {
+  const lines = source.split('\n').slice(start.line - 1, end.line);
+  lines[lines.length - 1] = lines.at(-1).slice(0, end.column - 1);
+  lines[0] = lines[0].slice(start.column - 1);
+  return lines.join('\n');
+};
 const planters = [
   {
     name: 'bloodwork',
     args: ['mutate', '--fresh', '--json', ...FOLDERS.map((folder) => `src/${folder}`)],
-    count: (out) => new Map(JSON.parse(out).mutants.map((m) => [spot(m.file, m.line, m.column, m.replacement), caught.has(m.verdict)]))
+    count: (out) => JSON.parse(out).mutants.map((m) => [spot(m.file, m.line, m.column, m.original, m.replacement), caught.has(m.verdict)])
   },
   {
     name: 'stryker with vitest',
@@ -108,10 +114,8 @@ const planters = [
     args: ['run'],
     count: () => {
       const { files } = JSON.parse(readFileSync(join(library, 'reports/mutation/mutation.json'), 'utf8'));
-      return new Map(
-        Object.entries(files).flatMap(([file, { mutants }]) =>
-          mutants.map((m) => [spot(file, m.location.start.line, m.location.start.column, m.replacement), caught.has(m.status)])
-        )
+      return Object.entries(files).flatMap(([file, { source, mutants }]) =>
+        mutants.map((m) => [spot(file, m.location.start.line, m.location.start.column, between(source, m.location), m.replacement), caught.has(m.status)])
       );
     }
   }
@@ -163,16 +167,17 @@ function plant(rounds) {
       const { seconds, out } = time(planter, folder);
       results[i].first.push(seconds);
       results[i].answers = planter.count(out);
-      console.error(`${planter.name}: ${seconds.toFixed(1)} s, ${results[i].answers.size} bugs`);
+      console.error(`${planter.name}: ${seconds.toFixed(1)} s, ${results[i].answers.length} bugs`);
     });
   }
-  const [ours, theirs] = results.map(({ answers }) => answers);
+  const [ours, theirs] = results.map(({ answers }) => new Map(answers));
   const both = [...ours.keys()].filter((key) => theirs.has(key));
   const same = both.filter((key) => ours.get(key) === theirs.get(key));
   return {
-    results: results.map(({ name, first, answers }) => ({ name, first, firstMiddle: middle(first), bugs: answers.size, caught: [...answers.values()].filter(Boolean).length })),
+    results: results.map(({ name, first, answers }) => ({ name, first, firstMiddle: middle(first), bugs: answers.length, caught: answers.filter(([, found]) => found).length })),
     triedByBoth: both.length,
-    sameAnswer: same.length
+    sameAnswer: same.length,
+    otherAnswer: both.filter((key) => !same.includes(key))
   };
 }
 
