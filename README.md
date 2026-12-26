@@ -33,6 +33,22 @@ That is all. To keep one version for everybody, add it to the project: `npm inst
 
 It read `cart.ts`, changed `>=` to `>`, and every test still passed. So no test orders exactly enough for free shipping. Try it yourself in [`example/`](example).
 
+## How fast is it?
+
+Seconds for a first run of Rstest's own benchmark, on GitHub's Macs. Shorter is faster:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/speed-dark.svg">
+  <img alt="Seconds for a first run of six projects, for bloodwork, Rstest, Vitest and Jest. benchmarks/README.md has the same numbers in a table." src="benchmarks/speed-light.svg">
+</picture>
+
+- **Tests:** fastest in five of the six projects. Rstest wins with big index files.
+- **A real library:** the 5,169 tests of es-toolkit take 10 seconds. Rstest takes 28 and Vitest 41, with test files kept apart.
+- **Planted bugs:** about 3,300 in 3 minutes. Stryker takes 10, and agrees on every bug both tried.
+- **Random input:** slower here, 11 seconds. Rstest and Vitest take 9.
+
+[All numbers, what to doubt, and how to run it yourself](benchmarks/README.md).
+
 ## More commands
 
 ```sh
