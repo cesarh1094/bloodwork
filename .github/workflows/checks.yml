@@ -111,6 +111,9 @@ jobs:
         run: |
           bloodwork mutate --workers 1 > "$RUNNER_TEMP/leftovers.txt" || [ $? = 1 ]
           grep -E "Object.hasOwn\(value, name\) +-> +true" "$RUNNER_TEMP/leftovers.txt"
+      - name: One bug never hides another
+        working-directory: self/hidden
+        run: bloodwork mutate --workers 1 | grep "17 of 25 bugs. 8 missed"
       - name: What it keeps between runs never hides a change
         run: checks/same-after-changes.sh
       - name: A remembered answer is the one it would find now

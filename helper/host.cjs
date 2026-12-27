@@ -60,7 +60,6 @@ const send = (message) => write(`@${stringify(message)}`);
 
 const planted = {
   on: new Set(),
-  reached: new Set(),
   hits: 0,
   limit: Infinity,
   test: undefined,
@@ -72,7 +71,6 @@ globalThis.__act = (id) => {
   if (!planted.on.has(id)) {
     return false;
   }
-  planted.reached.add(id);
   planted.hits += 1;
   if (planted.hits > planted.limit) {
     throw new Error('This bug ran too often');
@@ -225,7 +223,6 @@ function restoreEnvironment() {
 
 function activate({ on, hitLimit }) {
   planted.on = new Set(on);
-  planted.reached = new Set();
   planted.hits = 0;
   planted.limit = hitLimit || Infinity;
 }
@@ -238,7 +235,6 @@ const EMPTY = {
   name: '',
   message: '',
   hits: 0,
-  reached: [],
   us: 0,
   expired: false,
   rss: 0,
@@ -275,7 +271,6 @@ const outcome = (failure, extra) => ({
     details ? 4000 : 300
   ),
   hits: planted.hits,
-  reached: [...planted.reached],
   ...extra
 });
 

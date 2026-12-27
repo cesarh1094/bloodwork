@@ -6,8 +6,6 @@ enum Effect { Passes, Fails, Hangs }
 /// A test file that exists only here, with the habits that make real ones hard to judge.
 struct Pretend {
     effect: Effect
-    /// The bug that has it. The others pass.
-    guilty: u64
     /// The lightest way to load it after which it passes again: 0 its own code, 1 packages too, 2 a new process, 3 nothing helps.
     needs_clean: u64
     /// It passes twice without being loaded again.
@@ -51,7 +49,7 @@ fn Pretend.run(mut p: Pretend, on: Vec<u64>, clean: bool, short: bool) -> bloodw
     let worn = p.left == 0
     p.left = p.left - std.num.min(p.left, 1)
     if slips || worn || !clean { return failed(p, slips && p.slow) }
-    if !on.contains(p.guilty) || p.effect == .Passes { return .Passed { hits: on.len(), reached: on.clone() } }
+    if on.is_empty() || p.effect == .Passes { return .Passed(on.len()) }
     if p.effect == .Hangs && !short && p.waits is .Some(n) {
         assert n > 0
         p.waits = .Some(n - 1)
@@ -66,7 +64,7 @@ layer bloodwork.runs.Runs.Pretended(move p: Pretend): bloodwork.runs.Runs {
     fn first(file: u64, path: str, cover: bool, retried: str) -> bloodwork.results.FirstRun {
         held.with { mut p =>
             let run = bloodwork.results.FirstRun.new(retried)
-            if !(p.run([], true, false) is .Passed { .. }) { run.blame(path, "slipped") }
+            if !(p.run([], true, false) is .Passed(_)) { run.blame(path, "slipped") }
             if cover { run.covers = .Some([]) }
             run
         }
@@ -81,10 +79,10 @@ layer bloodwork.runs.Runs.Pretended(move p: Pretend): bloodwork.runs.Runs {
     }
     fn again(c: bloodwork.runs.Case, on: Vec<u64>, tests: Vec<u64>) -> bloodwork.runs.Outcome {
         held.with { mut p =>
-            if p.other { return .Passed { hits: 1, reached: [] } }
+            if p.other { return .Passed(1) }
             let was_used = p.used
             let outcome = p.run(on, p.repeats || !p.used, c.short)
-            p.proven = p.proven || (was_used && outcome is .Passed { .. })
+            p.proven = p.proven || (was_used && outcome is .Passed(_))
             outcome
         }
     }
@@ -107,11 +105,11 @@ layer bloodwork.runs.Runs.Pretended(move p: Pretend): bloodwork.runs.Runs {
 
 fn invented(mut t: std.Tape, slip: Option<u64>, lasts: u64) -> Pretend {
     let effect: Effect = match t.pick(3) { 0 => .Passes, 1 => .Fails, _ => .Hangs }
-    Pretend { effect, guilty: 7, needs_clean: t.pick(4), repeats: t.bool(), outside: t.bool(), slip, slow: t.bool(), lasts, left: lasts, other: t.bool(), used: t.bool(), proven: false, stale: t.bool(), new_process: false, waits: .None }
+    Pretend { effect, needs_clean: t.pick(4), repeats: t.bool(), outside: t.bool(), slip, slow: t.bool(), lasts, left: lasts, other: t.bool(), used: t.bool(), proven: false, stale: t.bool(), new_process: false, waits: .None }
 }
 
 fn case_for(mut t: std.Tape) -> bloodwork.runs.Case {
-    bloodwork.runs.Case { file: 0, path: "a.test.ts", on: [7], tests: [0, 1], lead: if t.bool() { [0] } else { [] }, hits: 1, reloads: t.bool(), run_us: 1, load_us: 1, keep: t.bool(), clean: .Unchecked, reuse: .InPlace, short: false }
+    bloodwork.runs.Case { file: 0, path: "a.test.ts", bug: 7, tests: [0, 1], lead: if t.bool() { [0] } else { [] }, hits: 1, reloads: t.bool(), run_us: 1, load_us: 1, keep: t.bool(), clean: .Unchecked, reuse: .InPlace, short: false }
 }
 
 test "a bug gets the verdict it deserves, however hard its test file is to run twice" (seed: u64) {
@@ -132,36 +130,14 @@ test "a bug gets the verdict it deserves, however hard its test file is to run t
     }
 }
 
-test "a bug that hangs makes its tests wait in full only once, also when it was in a group" (seed: u64) {
+test "a bug that hangs makes its tests wait in full only once" (seed: u64) {
     let t = std.tape.fresh_biased(seed)
     for _run in 0..200u64 {
         let p = invented(mut t, .None, std.u64.MAX)
         p.needs_clean = t.pick(2)
         let c = case_for(mut t)
-        if t.bool() { c.on = [6, 7, 8] }
         p.waits = .Some(1)
-        provide { bloodwork.runs.Runs.Pretended(move p) } { let _seen = some(mut c) }
-    }
-}
-
-test "of several bugs at once, the one that tests fail for never passes" (seed: u64) {
-    let t = std.tape.fresh_biased(seed)
-    for _run in 0..200u64 {
-        let p = invented(mut t, .None, std.u64.MAX)
-        let effect = p.effect
-        let needed = p.needs_clean
-        let c = case_for(mut t)
-        c.on = [id for id in t.uint_span(1, 7)..t.uint_span(9, 30)]
-        let seen: Seen = .Passed { reached: [] }
-        provide { bloodwork.runs.Runs.Pretended(move p) } { seen = some(mut c) }
-        match seen {
-            .Passed { reached } => assert effect == .Passes && reached.len() == c.on.len()
-            .One { id, verdict } => match verdict {
-                .Killed(_) => assert id == 7 && effect != .Passes
-                .Broken => assert needed == 3
-                .Survived => assert id != 7 || effect == .Passes
-            }
-        }
+        provide { bloodwork.runs.Runs.Pretended(move p) } { let _verdict = one(mut c) }
     }
 }
 

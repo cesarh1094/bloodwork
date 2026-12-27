@@ -77,7 +77,6 @@ pub struct Reply {
     pub name: str
     pub message: str
     pub hits: u64
-    pub reached: Vec<u64>
     pub us: u64
     pub expired: bool
     pub rss: u64
