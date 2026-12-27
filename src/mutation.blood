@@ -199,7 +199,7 @@ pub fn all(o: bloodwork.Options) -> bloodwork.MutationReport needs { std.sys.Pro
     }
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for i in 1..=w.planters { tasks.push_linear(fork { provide { bloodwork.runs.Runs.Node(w.settings.runtime, setup, i) } { work(shared) } }) }
+        for i in 1..=w.workers { tasks.push_linear(fork { provide { bloodwork.runs.Runs.Node(w.settings.runtime, setup, i) } { work(shared) } }) }
         if o.progress { tasks.push_linear(fork { watch(shared.state, o.live) }) }
         Vec.drain_with(move tasks) { move task => std.tasks.Task.join_ok(move task) }
     }

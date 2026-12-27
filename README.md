@@ -114,7 +114,7 @@ No such config, or want something else here? Use `bloodwork.json`. What it says 
 | `setup` | Files to load before each test file. |
 | `mutate` | Where to plant bugs: files, folders, or `file.ts#name`. Default: all your tests import. |
 | `runtime` | What runs your tests: `"node"`, `"bun"` or `"deno"`. Default: `"node"`. |
-| `workers` | How many processes to use. Default: one for each processor, 8 at most, or 16 for `mutate`. |
+| `workers` | How many processes to use. Default: one for each processor, 8 at most. More can be too many for a database your tests share. |
 | `network` | Hosts the tests may reach. This machine is always allowed; `"*"` allows all. Other hosts are blocked. |
 | `replace` | Packages to swap for your own file: `{ "stripe": "test/stripe.ts" }`. |
 | `keepLoaded` | Slow files to load once per process instead of once per test file. |
