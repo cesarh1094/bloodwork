@@ -1,5 +1,6 @@
 const { pathToFileURL } = require('node:url');
 const { dirname } = require('node:path');
+const { ask } = require('./passes.cjs');
 const { environment } = require('./vitest.cjs');
 
 /** Thrown by a load that has to wait first. Trying again after `promise` works. */
@@ -69,7 +70,7 @@ Object.assign(globalThis, {
     env: environment
   }),
   /** An import in a file that may wait: the module, or a promise while a mock is still being made. */
-  __need: (module, name) => settled(() => module.require(name)),
+  __need: (module, name, ...names) => settled(() => ask(module, name, names)),
   /** `import(name)`. */
   __load: (module, name) => settled(() => __star(module.require(name))),
   /** Runs a file whose top level may wait. It stays in step until something really has to wait. */

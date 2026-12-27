@@ -3,6 +3,7 @@ const { statSync } = require('node:fs');
 const { basename, dirname, isAbsolute, join, parse } = require('node:path');
 const { Pending, settled } = require('./interop.cjs');
 const mocker = require('./mocks.cjs');
+const { ask, asked, take, tell } = require('./passes.cjs');
 const createPropertyTests = require('./prop.cjs');
 const { withRequire } = require('./runtime.cjs');
 const strict = require('./strict.cjs');
@@ -11,6 +12,8 @@ const timers = require('./timers.cjs');
 const loadReal = Module._load;
 const resolveReal = Module._resolveFilename;
 const plainRequire = Module.prototype.require;
+/** The real module, whatever mocks there are. */
+const loadActual = (request, parent) => take(loadReal(request, parent, false));
 const TEST_NAMES = 'describe xdescribe fdescribe it fit xit test xtest beforeAll beforeEach afterEach afterAll expect jest';
 const isFile = (path) =>
   statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
@@ -124,6 +127,7 @@ module.exports = function createModules({
     }
   };
   const own = new Set(Object.keys(Module._cache));
+  tell(looksFor);
   const vitests = new WeakMap();
   const bare = (request) => request.replace(/^node:/, '');
   /** `fs` and `node:fs` are one module. */
@@ -132,7 +136,7 @@ module.exports = function createModules({
 
   const automock = (request, parent, copy) => {
     const before = { ...Module._cache };
-    const actual = loadReal(request, parent, false);
+    const actual = loadActual(request, parent);
     for (const key of Object.keys(Module._cache)) {
       if (!before[key] && isApp(key)) {
         delete Module._cache[key];
@@ -159,7 +163,7 @@ module.exports = function createModules({
         factory
           ? factory()
           : byHand
-          ? loadReal(byHand, parent, false)
+          ? loadActual(byHand, parent)
           : automock(request, parent, mocker.automock)
       );
     }
@@ -183,7 +187,7 @@ module.exports = function createModules({
           __esModule: true
         });
       return keep(
-        byHand ? __star(loadReal(byHand, parent, false)) : automock(request, parent, copy)
+        byHand ? __star(loadActual(byHand, parent)) : automock(request, parent, copy)
       );
     }
     if (waiting.has(path)) {
@@ -206,7 +210,7 @@ module.exports = function createModules({
     throw new Pending(done);
   };
 
-  Module._load = function load(request, parent, isMain) {
+  const load = (request, parent, isMain) => {
     if (request === '@jest/globals') {
       return Object.fromEntries(
         TEST_NAMES.split(' ').map((name) => [name, globalThis[name]])
@@ -248,6 +252,10 @@ module.exports = function createModules({
       keeping = false;
     }
   };
+  Module._load = (request, parent, isMain) => {
+    const names = asked();
+    return take(load(request, parent, isMain), names);
+  };
 
   const jestFor = (module) => {
     const setMock = (request, factory) => {
@@ -283,7 +291,7 @@ module.exports = function createModules({
       doMock: setMock,
       unmock: unset,
       dontMock: unset,
-      requireActual: (request) => loadReal(request, module, false),
+      requireActual: (request) => loadActual(request, module),
       requireMock: (request) =>
         requireMock(resolve(request, module), request, module),
       resetModules: chain(() => {
@@ -322,7 +330,7 @@ module.exports = function createModules({
       return found;
     }
     const actual = (request) =>
-      settled(() => __star(loadReal(request, module, false)));
+      settled(() => __star(loadActual(request, module)));
     const set = (request, given) => {
       const path = resolve(request, module);
       looksFor(path);
@@ -373,7 +381,7 @@ module.exports = function createModules({
       return;
     }
     withRequire(module);
-    const require = (request) => module.require(request);
+    const require = (request, ...names) => ask(module, request, names);
     require.resolve = (request) => resolve(request, module);
     require.cache = Module._cache;
     require.main = process.mainModule;

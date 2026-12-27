@@ -1967,6 +1967,7 @@ send(EMPTY);
 "#### },
         File { name: "interop.cjs", text: r####"const { pathToFileURL } = require('node:url');
 const { dirname } = require('node:path');
+const { ask } = require('./passes.cjs');
 const { environment } = require('./vitest.cjs');
 
 /** Thrown by a load that has to wait first. Trying again after `promise` works. */
@@ -2036,7 +2037,7 @@ Object.assign(globalThis, {
     env: environment
   }),
   /** An import in a file that may wait: the module, or a promise while a mock is still being made. */
-  __need: (module, name) => settled(() => module.require(name)),
+  __need: (module, name, ...names) => settled(() => ask(module, name, names)),
   /** `import(name)`. */
   __load: (module, name) => settled(() => __star(module.require(name))),
   /** Runs a file whose top level may wait. It stays in step until something really has to wait. */
@@ -2429,6 +2430,7 @@ const { statSync } = require('node:fs');
 const { basename, dirname, isAbsolute, join, parse } = require('node:path');
 const { Pending, settled } = require('./interop.cjs');
 const mocker = require('./mocks.cjs');
+const { ask, asked, take, tell } = require('./passes.cjs');
 const createPropertyTests = require('./prop.cjs');
 const { withRequire } = require('./runtime.cjs');
 const strict = require('./strict.cjs');
@@ -2437,6 +2439,8 @@ const timers = require('./timers.cjs');
 const loadReal = Module._load;
 const resolveReal = Module._resolveFilename;
 const plainRequire = Module.prototype.require;
+/** The real module, whatever mocks there are. */
+const loadActual = (request, parent) => take(loadReal(request, parent, false));
 const TEST_NAMES = 'describe xdescribe fdescribe it fit xit test xtest beforeAll beforeEach afterEach afterAll expect jest';
 const isFile = (path) =>
   statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
@@ -2550,6 +2554,7 @@ module.exports = function createModules({
     }
   };
   const own = new Set(Object.keys(Module._cache));
+  tell(looksFor);
   const vitests = new WeakMap();
   const bare = (request) => request.replace(/^node:/, '');
   /** `fs` and `node:fs` are one module. */
@@ -2558,7 +2563,7 @@ module.exports = function createModules({
 
   const automock = (request, parent, copy) => {
     const before = { ...Module._cache };
-    const actual = loadReal(request, parent, false);
+    const actual = loadActual(request, parent);
     for (const key of Object.keys(Module._cache)) {
       if (!before[key] && isApp(key)) {
         delete Module._cache[key];
@@ -2585,7 +2590,7 @@ module.exports = function createModules({
         factory
           ? factory()
           : byHand
-          ? loadReal(byHand, parent, false)
+          ? loadActual(byHand, parent)
           : automock(request, parent, mocker.automock)
       );
     }
@@ -2609,7 +2614,7 @@ module.exports = function createModules({
           __esModule: true
         });
       return keep(
-        byHand ? __star(loadReal(byHand, parent, false)) : automock(request, parent, copy)
+        byHand ? __star(loadActual(byHand, parent)) : automock(request, parent, copy)
       );
     }
     if (waiting.has(path)) {
@@ -2632,7 +2637,7 @@ module.exports = function createModules({
     throw new Pending(done);
   };
 
-  Module._load = function load(request, parent, isMain) {
+  const load = (request, parent, isMain) => {
     if (request === '@jest/globals') {
       return Object.fromEntries(
         TEST_NAMES.split(' ').map((name) => [name, globalThis[name]])
@@ -2674,6 +2679,10 @@ module.exports = function createModules({
       keeping = false;
     }
   };
+  Module._load = (request, parent, isMain) => {
+    const names = asked();
+    return take(load(request, parent, isMain), names);
+  };
 
   const jestFor = (module) => {
     const setMock = (request, factory) => {
@@ -2709,7 +2718,7 @@ module.exports = function createModules({
       doMock: setMock,
       unmock: unset,
       dontMock: unset,
-      requireActual: (request) => loadReal(request, module, false),
+      requireActual: (request) => loadActual(request, module),
       requireMock: (request) =>
         requireMock(resolve(request, module), request, module),
       resetModules: chain(() => {
@@ -2748,7 +2757,7 @@ module.exports = function createModules({
       return found;
     }
     const actual = (request) =>
-      settled(() => __star(loadReal(request, module, false)));
+      settled(() => __star(loadActual(request, module)));
     const set = (request, given) => {
       const path = resolve(request, module);
       looksFor(path);
@@ -2799,7 +2808,7 @@ module.exports = function createModules({
       return;
     }
     withRequire(module);
-    const require = (request) => module.require(request);
+    const require = (request, ...names) => ask(module, request, names);
     require.resolve = (request) => resolve(request, module);
     require.cache = Module._cache;
     require.main = process.mainModule;
@@ -2931,6 +2940,135 @@ module.exports = function guardNetwork(allowed) {
       ...rest
     );
   };
+};
+"#### },
+        File { name: "passes.cjs", text: r####"const { readFileSync } = require('node:fs');
+const Module = require('node:module');
+const { dirname, isAbsolute, join } = require('node:path');
+
+/** For each file that passes on names of others: how to load the ones nobody asked for yet, and the ones that wait their turn. */
+const passing = new WeakMap();
+const packages = new Map();
+let wanted;
+let looksFor;
+
+/** The nearest package.json decides whether its files may stay away. `files` are all the places it could be. */
+function packageAt(folder) {
+  if (!packages.has(folder)) {
+    const file = join(folder, 'package.json');
+    let isQuiet = false;
+    let above = [];
+    try {
+      isQuiet = JSON.parse(readFileSync(file, 'utf8')).sideEffects === false;
+    } catch (error) {
+      if (error.code === 'ENOENT' && dirname(folder) !== folder) {
+        ({ isQuiet, files: above } = packageAt(dirname(folder)));
+      }
+    }
+    packages.set(folder, { isQuiet, files: [file, ...above] });
+  }
+  return packages.get(folder);
+}
+
+/** The package of the file this names. Finding a file right here takes no search: only its folder counts. */
+function packageOf(request, module) {
+  try {
+    const path = request.startsWith('.')
+      ? join(dirname(module.filename), request)
+      : Module._resolveFilename(request, module);
+    return isAbsolute(path) ? packageAt(dirname(path)) : { isQuiet: false, files: [] };
+  } catch {
+    return { isQuiet: false, files: [] };
+  }
+}
+
+/**
+ * What translated files call for `export { b as a } from`, with `{ a: 'b' }`, and for `export * as a from`, with `{ a: '' }`.
+ * In a package that says `"sideEffects": false`, the other file loads when somebody asks for the name. In any other it loads now.
+ */
+globalThis.__pass = (module, request, load, names) => {
+  const { exports } = module;
+  const { isQuiet, files } = packageOf(request, module);
+  if (!passing.has(exports)) {
+    passing.set(exports, { loads: new Map(), waiting: new Set(), busy: false, files: undefined });
+  }
+  const passed = passing.get(exports);
+  if (passed.files !== files) {
+    passed.files = files;
+    files.forEach(looksFor);
+  }
+  const all = Object.entries(names).map(([name, inner]) => {
+    let found;
+    const behind = () => {
+      found ??= load(inner);
+      return found;
+    };
+    Object.defineProperty(exports, name, {
+      configurable: true,
+      enumerable: true,
+      get: () => (inner ? behind()[inner] : behind())
+    });
+    return [name, behind];
+  });
+  for (const [name, behind] of all) {
+    if (isQuiet) {
+      passed.loads.set(name, behind);
+    } else {
+      behind();
+    }
+  }
+};
+
+module.exports = {
+  /** Who wants to know which package.json files were read. */
+  tell(told) {
+    looksFor = told;
+  },
+  /** Like `module.require(request)`, for a file that uses only these names. No names means all. */
+  ask(module, request, names) {
+    wanted = names.length ? names : undefined;
+    try {
+      return module.require(request);
+    } finally {
+      wanted = undefined;
+    }
+  },
+  /** The names the load that starts now is for. Loads inside it are for others. */
+  asked() {
+    const names = wanted;
+    wanted = undefined;
+    return names;
+  },
+  /**
+   * Loads what is behind these names, or behind all, and gives back the same exports. A file that loads here may ask for more.
+   * That comes after it, as in a real import, so files that need each other all load.
+   */
+  take(exports, names) {
+    const passed = passing.get(exports);
+    if (!passed) {
+      return exports;
+    }
+    const { loads, waiting } = passed;
+    for (const name of names ?? loads.keys()) {
+      if (loads.has(name)) {
+        waiting.add(name);
+      }
+    }
+    if (passed.busy) {
+      return exports;
+    }
+    passed.busy = true;
+    try {
+      for (const name of waiting) {
+        loads.get(name)();
+        loads.delete(name);
+        waiting.delete(name);
+      }
+    } finally {
+      passed.busy = false;
+    }
+    return exports;
+  }
 };
 "#### },
         File { name: "prop.cjs", text: r####"const MORE = ['concurrent', 'skip', 'only', 'todo', 'fails'];

@@ -44,7 +44,7 @@ test "types go, and lines stay where they were" {
 
 test "an import only types use is dropped" {
     let out = js("import { A, b } from 'c';\nimport D from 'd';\nconst x: A = b;\nlet y: D;")?
-    assert out.contains("require('c')") && !out.contains("require('d')")
+    assert out.contains("require('c', \"b\")") && !out.contains("require('d'")
 }
 
 test "an import is read again at each use" {
@@ -53,7 +53,7 @@ test "an import is read again at each use" {
 
 test "jest.mock runs before the imports" {
     let out = js("import { b } from 'c';\njest.mock('c', () => ({ b: 1 }));\nb;")?
-    assert (out.find("__lifted") ?? 1000) < (out.find("require('c')") ?? 0)
+    assert (out.find("__lifted") ?? 1000) < (out.find("require('c'") ?? 0)
 }
 
 test "a long bracket after a question mark is no arrow" {
@@ -106,7 +106,7 @@ test "only what waits outside functions makes a file wait" {
 
 test "vi.mock and vi.hoisted run before the imports" {
     let out = js("import { vi } from 'vitest'\nimport { a } from './b'\nconst { c } = vi.hoisted(() => ({ c: 1 }))\nvi.mock('./b', () => ({ a: c }))\na")?
-    let load = out.find("__need(module, './b')") ?? 0
+    let load = out.find("__need(module, './b'") ?? 0
     assert out.contains("let c;") && (out.find("yield* __vi0()") ?? 1000) < load && (out.find("yield* __vi1()") ?? 1000) < load
 }
 
