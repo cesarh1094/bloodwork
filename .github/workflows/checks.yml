@@ -114,6 +114,21 @@ jobs:
       - name: One bug never hides another
         working-directory: self/hidden
         run: bloodwork mutate --workers 1 | grep "17 of 25 bugs. 8 missed"
+      - name: Code that remembers an answer never hides a bug
+        working-directory: self/remembers
+        run: bloodwork mutate --workers 1 | grep "16 of 16 bugs"
+      - name: What a bug is spared never changes its answer
+        working-directory: self/alike
+        run: bloodwork mutate --workers 1 | grep "87 of 108 bugs. 20 missed, 1 not covered"
+      - name: Bugs that share a run never hide one that only this file can catch
+        working-directory: self/asleep
+        run: bloodwork mutate --workers 1 | grep "6 of 12 bugs. 6 missed"
+      - name: Test files that cannot run next to each other pass on their own
+        working-directory: self/clash
+        run: |
+          bloodwork > "$RUNNER_TEMP/clash.txt"
+          grep "^3 passed, 0 failed" "$RUNNER_TEMP/clash.txt"
+          grep FLAKY "$RUNNER_TEMP/clash.txt"
       - name: What it keeps between runs never hides a change
         run: checks/same-after-changes.sh
       - name: A remembered answer is the one it would find now

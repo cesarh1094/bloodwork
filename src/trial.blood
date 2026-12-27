@@ -24,8 +24,22 @@ fn control(mut c: bloodwork.runs.Case) -> bool needs { bloodwork.runs.Runs } {
 
 /// A catch counts only if it happens twice, with a clean pass in between. Otherwise a new process decides. `seen` is the first time, if it happened already. With `hung`, the bug already had the full wait, so a short one will do.
 fn after_reload(mut c: bloodwork.runs.Case, seen: Option<bloodwork.runs.Failure>, hung: bool) -> Verdict needs { bloodwork.runs.Runs } {
-    if !control(mut c) { return .Broken }
     let first = seen.clone()
+    let hung = hung
+    if first is .None && c.clean is .Unchecked {
+        // A pass says enough. Only a failure asks whether the file can be loaded again at all.
+        c.short = hung
+        let outcome = bloodwork.runs.Runs.fresh(c, [c.bug], [])
+        c.short = false
+        match outcome {
+            .Passed(_) => return .Survived
+            .Failed(why) => {
+                if !control(mut c) { return .Broken }
+                if c.clean is .App { first = .Some(why.clone()) } else { hung = hung || (why.late && why.index < 0) }
+            }
+        }
+    }
+    if !control(mut c) { return .Broken }
     for round in 0..3u64 {
         if first is .None {
             c.short = hung && round == 0 && !(c.clean is .Process)
@@ -36,18 +50,25 @@ fn after_reload(mut c: bloodwork.runs.Case, seen: Option<bloodwork.runs.Failure>
                 .Failed(why) => first = .Some(why.clone())
             }
         }
-        if first is .Some(why) && bloodwork.runs.Runs.fresh(c, [], []) is .Passed(_) {
-            // A new process loads everything again, and that takes its time.
-            c.short = why.late && !(c.clean is .Process)
-            let twice = bloodwork.runs.Runs.fresh(c, [c.bug], []) is .Failed(_)
-            c.short = false
-            if twice { return .Killed(why.clone()) }
+        if first is .Some(why) {
+            // The test that failed is enough, unless it needs the ones before it. Then the next round runs them all.
+            let only: Vec<u64> = if round == 0 && why.index >= 0 { [why.index.to_u64()] } else { [] }
+            if bloodwork.runs.Runs.fresh(c, [], only) is .Passed(_) {
+                // A new process loads everything again, and that takes its time.
+                c.short = why.late && !(c.clean is .Process)
+                let twice = bloodwork.runs.Runs.fresh(c, [c.bug], only) is .Failed(_)
+                c.short = false
+                if twice { return .Killed(why.clone()) }
+            }
         }
         first = .None
         bloodwork.runs.Runs.doubt(.Process)
     }
     .Survived
 }
+
+/// Whether the tests pass with all these bugs, each of which does its work once, while the file loads.
+pub fn together(c: bloodwork.runs.Case, bugs: Vec<u64>) -> bool needs { bloodwork.runs.Runs } { bloodwork.runs.Runs.fresh(c, bugs, []) is .Passed(hits) && hits == bugs.len() }
 
 /// Runs the tests in the file as it is, the likeliest to fail first. Also says whether that took one run.
 fn in_place(c: bloodwork.runs.Case) -> (bloodwork.runs.Outcome, bool) needs { bloodwork.runs.Runs } {
@@ -59,13 +80,20 @@ fn in_place(c: bloodwork.runs.Case) -> (bloodwork.runs.Outcome, bool) needs { bl
     (outcome, false)
 }
 
-/// Decides one bug. A catch counts only if the tests fail, or hang, twice with the bug and pass without it.
+/// Decides one bug. A catch counts only if the tests fail, or hang, twice with the bug and pass without it. A pass counts only if nothing ran since the file was loaded: code can remember what it did without the bug.
 pub fn one(mut c: bloodwork.runs.Case) -> Verdict needs { bloodwork.runs.Runs } {
     let seen: Option<bloodwork.runs.Failure> = .None
     let hung = false
     let opened: bloodwork.runs.Opened = if c.reloads || !(c.reuse is .InPlace) { .Broken } else { bloodwork.runs.Runs.open(c) }
     if opened is .Broken { return after_reload(mut c, seen, hung) }
-    let (outcome, is_first) = in_place(c)
+    let ran = in_place(c)
+    if ran.0 is .Passed(_) && !(opened is .Fresh) {
+        bloodwork.runs.Runs.doubt(.File)
+        opened = bloodwork.runs.Runs.open(c)
+        if opened is .Broken { return after_reload(mut c, seen, hung) }
+        ran = in_place(c)
+    }
+    let (outcome, is_first) = ran
     match outcome {
         .Passed(hits) => if hits > 0 { return .Survived }
         .Failed(why) => {

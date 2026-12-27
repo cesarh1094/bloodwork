@@ -66,32 +66,62 @@ const print = (node) => {
 };
 const isCall = (node, name) =>
   t.isCallExpression(node) && t.isIdentifier(node.callee, { name });
-const ACTIVE = ['__act', 'stryMutAct_9fa48'];
-const COVER = ['__cov', 'stryCov_9fa48'];
-const picks = (test) =>
-  ACTIVE.some((name) => isCall(test, name))
-    ? String(test.arguments[0].value)
+const isOurs = (node, name) =>
+  t.isLogicalExpression(node) && isCall(node.right, name);
+/** The numbers in `__on===7`, `__on>=3&&__on<=5` or `__on===3||__on===7`, as a test for one number. */
+const isOn = (node, id) => {
+  if (t.isLogicalExpression(node)) {
+    const [left, right] = [isOn(node.left, id), isOn(node.right, id)];
+    return node.operator === '&&' ? left && right : left || right;
+  }
+  const { value } = node.right;
+  return { '===': id === value, '>=': id >= value, '<=': id <= value }[
+    node.operator
+  ];
+};
+/** Ours reads `__on===7&&__act()` with `__was===7` inside, Stryker's `stryMutAct_9fa48("7")`. Says whether this bug is on there, or nothing for other code. */
+const picks = (test, id) => {
+  if (isOurs(test, '__act')) {
+    return isOn(test.left, Number(id));
+  }
+  if (t.isBinaryExpression(test) && ['__on', '__was'].includes(test.left.name)) {
+    return isOn(test, Number(id));
+  }
+  return isCall(test, 'stryMutAct_9fa48')
+    ? String(test.arguments[0].value) === id
     : undefined;
-const covers = (node) => COVER.some((name) => isCall(node, name));
+};
+const HELPERS = ['__cov', '__look', '__around'];
+const covers = (node) =>
+  HELPERS.some((name) => isOurs(node, name)) || isCall(node, 'stryCov_9fa48');
 
 function withBug(ast, id) {
   const copy = t.cloneNode(ast, true, true);
   const choose = (path) => {
-    const wanted = picks(path.node.test);
-    if (wanted === undefined) {
+    const isPicked = picks(path.node.test, id);
+    if (isPicked === undefined) {
       return false;
     }
-    path.replaceWith(
-      wanted === id ? path.node.consequent : path.node.alternate
-    );
+    path.replaceWith(isPicked ? path.node.consequent : path.node.alternate);
     return true;
   };
   traverse(copy, {
     ConditionalExpression: (path) => void choose(path),
-    IfStatement: (path) => void choose(path),
+    IfStatement: {
+      enter: (path) => void choose(path),
+      /** Ours leaves the block and makes its condition `(it, false)`. */
+      exit(path) {
+        const { test } = path.node;
+        if (t.isSequenceExpression(test) && t.isBooleanLiteral(test.expressions.at(-1), { value: false })) {
+          path.node.test = test.expressions[0];
+          path.node.consequent = t.blockStatement([]);
+        }
+      }
+    },
     SequenceExpression(path) {
-      if (covers(path.node.expressions[0])) {
-        path.replaceWith(path.node.expressions[1]);
+      const rest = path.node.expressions.filter((each) => !covers(each));
+      if (rest.length < path.node.expressions.length) {
+        path.replaceWith(rest.length > 1 ? t.sequenceExpression(rest) : rest[0]);
       }
     },
     ExpressionStatement(path) {

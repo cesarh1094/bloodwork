@@ -31,7 +31,7 @@ fn first_run(w: World, file: u64, mut t: std.Tape) -> bloodwork.results.FirstRun
     run.load_us = t.uint_span(0, 1000)
     run.run_us = t.uint_span(0, 1000)
     if w.health[file] is .Fine | .FailsAgain {
-        run.covers = .Some([bloodwork.host.Cover { id, hits: 1, loading: t.bool(), hooked: t.bool(), tests: [0] } for id in 0..BUGS if w.effects[file][id] != .Unreached])
+        run.covers = .Some([bloodwork.host.Cover { id, hits: 1, loading: t.bool(), hooked: t.bool(), ran: t.bool(), tests: [0], cases: "", us: t.uint_span(0, 100_000) } for id in 0..BUGS if w.effects[file][id] != .Unreached])
     }
     run
 }
@@ -45,7 +45,13 @@ fn verdict_on(w: World, c: bloodwork.runs.Case) -> bloodwork.trial.Verdict {
     if effect is .Fails | .Hangs { .Killed(why(c.file, effect == .Hangs)) } else { .Survived }
 }
 
-fn new_state(w: World, mut t: std.Tape) -> State { State.new(["file$i" for i in 0..w.health.len()], BUGS, t.bool()) }
+/// The bugs that do the same as this one.
+fn alike(w: World, c: bloodwork.runs.Case) -> Vec<u64> { [id for id in 0..BUGS if id != c.bug && w.effects[c.file][id] == w.effects[c.file][c.bug]] }
+
+/// Three at a spot, six in a statement.
+fn sites() -> Vec<bloodwork.plant.Site> { [bloodwork.plant.Site { spot: id / 3 * 3, part: id / 6 * 6, after: id + 1 } for id in 0..BUGS] }
+
+fn new_state(w: World, mut t: std.Tape) -> State { State.new(["file$i" for i in 0..w.health.len()], sites(), t.bool()) }
 
 /// Three workers take turns in any order until the plan says it is done.
 fn played(w: World, move s: State, mut t: std.Tape) -> Option<State> {
@@ -57,7 +63,12 @@ fn played(w: World, move s: State, mut t: std.Tape) -> Option<State> {
             .First(file) => s.ran(file, first_run(w, file, mut t), Set.new())
             .Try { file, cover } => {
                 let c = s.case_of(file, cover)
-                s.tried(c, verdict_on(w, c))
+                s.tried(c, verdict_on(w, c), alike(w, c))
+            }
+            .Together { file, covers } => {
+                let passed = w.health[file] != .FailsAgain
+                for i in covers { if w.effects[file][s.case_of(file, i).bug] != .Passes { passed = false } }
+                s.tried_together(file, covers, passed)
             }
             _ => {
                 let place = places[at]
@@ -109,14 +120,14 @@ test "every run ends with the right verdict on every bug" (seed: u64) {
 }
 
 test "a bug is tried first where its tests are fastest" {
-    let s = State.new(["slow", "fast"], 1, false)
+    let s = State.new(["slow", "fast"], [bloodwork.plant.Site { spot: 0, part: 0, after: 1 }], false)
     for _file in 0..2u64 {
         let place: Option<u64> = .None
         let .First(file) = s.next(mut place) else { assert false; return }
         let run = bloodwork.results.FirstRun.new("")
         run.found([bloodwork.host.Listed { name: "it", on: true }])
         run.ended(bloodwork.host.Ended { index: 0, how: .Passed, us: if file == 0 { 5000 } else { 10 }, message: "" })
-        run.covers = .Some([bloodwork.host.Cover { id: 0, hits: 1, loading: false, hooked: false, tests: [0] }])
+        run.covers = .Some([bloodwork.host.Cover { id: 0, hits: 1, loading: false, hooked: false, ran: true, tests: [0], cases: "", us: if file == 0 { 5000 } else { 10 } }])
         s.ran(file, run, Set.new())
     }
     let in_slow: Option<u64> = .Some(0)
@@ -130,7 +141,7 @@ test "with answers from an earlier run, or only hints from another one, every bu
         let before = invented(mut t)
         let .Some(old) = played(before, new_state(before, mut t), mut t) else { assert false; return }
         let now = invented(mut t)
-        let s = State.new(["file$i" for i in 0..now.health.len()], BUGS, t.bool())
+        let s = State.new(["file$i" for i in 0..now.health.len()], sites(), t.bool())
         for i in 0..std.num.min(before.health.len(), now.health.len()) {
             let .Some((load_us, run_us, pasts)) = old.pasts(i) else { continue }
             let n = bloodwork.memory.Note { path: "file$i", needs: "", reads: bloodwork.memory.Reads { files: [], env: [], loaded: [] }, load_us, run_us, pasts }
@@ -149,20 +160,40 @@ test "with answers from an earlier run, or only hints from another one, every bu
 
 test "a file that only loads a bug's code gets to try it only when no other file uses that code" {
     for is_used in [true, false] {
-        let s = State.new(["loads", "other"], 1, false)
+        let s = State.new(["loads", "other"], [bloodwork.plant.Site { spot: 0, part: 0, after: 1 }], false)
         for _file in 0..2u64 {
             let place: Option<u64> = .None
             let .First(file) = s.next(mut place) else { assert false; return }
             let run = bloodwork.results.FirstRun.new("")
             let idle: Set<u64> = Set.new()
-            if file == 0 || is_used { run.covers = .Some([bloodwork.host.Cover { id: 0, hits: 1, loading: true, hooked: false, tests: [] }]) } else { run.covers = .Some([]) }
+            if file == 0 || is_used { run.covers = .Some([bloodwork.host.Cover { id: 0, hits: 1, loading: true, hooked: false, ran: false, tests: [], cases: "", us: 0 }]) } else { run.covers = .Some([]) }
             if file == 0 { let _new = idle.insert(0) }
             s.ran(file, run, idle)
         }
         let place: Option<u64> = .None
         let .Try { file, cover } = s.next(mut place) else { assert false; return }
         assert file == (if is_used { 1 } else { 0 })
-        s.tried(s.case_of(file, cover), .Survived)
+        s.tried(s.case_of(file, cover), .Survived, [])
         assert s.next(mut place) is .Done
+    }
+}
+
+test "a bug decides another only when it ran every case that reaches the other" {
+    let c = bloodwork.host.Cover { id: 0, hits: 1, loading: false, hooked: false, ran: true, tests: [1, 2], cases: "{\"1\":{\"1\":\"0f\"}}", us: 1 }
+    let s = State.new(["a"], [bloodwork.plant.Site { spot: 0, part: 0, after: 1 }], false)
+    let place: Option<u64> = .None
+    let .First(file) = s.next(mut place) else { assert false; return }
+    let run = bloodwork.results.FirstRun.new("")
+    run.found([bloodwork.host.Listed { name: "it", on: true }])
+    run.ended(bloodwork.host.Ended { index: 0, how: .Passed, us: 1, message: "" })
+    run.covers = .Some([c.clone()])
+    s.ran(file, run, Set.new())
+    let tried = s.case_of(file, 0)
+    for (test_index, cases, want) in [
+        (1u64, "{\"1\":{\"1\":\"0a\"}}", true), (2, "", true),
+        (1, "{\"1\":{\"1\":\"1a\"}}", false), (1, "{\"1\":{\"2\":\"0a\"}}", false), (1, "", false), (3, "", false),
+    ] {
+        let other = bloodwork.host.Cover { tests: [test_index], cases: cases.clone(), ..c.clone() }
+        assert settles(tried, other, false, .Survived) == want
     }
 }

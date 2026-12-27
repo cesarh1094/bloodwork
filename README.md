@@ -65,6 +65,8 @@ At a terminal you get color, the line of code that failed, and a line that shows
 
 A forgotten `.only` fails when `CI` is set, because it hides the other tests. A test file without tests always fails.
 
+Test files run next to each other. Some cannot, because they use the same port, folder or database. So a file that fails runs once more when all others are done, and only that run counts. If it passes then, the report says so. Once five files have failed on their own too, the rest are not tried again.
+
 It ends with 1 when a test failed, also without a bug in the code, 2 when it could not run, and 0 otherwise. A missed bug is news, not a failure.
 
 ## Writing tests
@@ -112,7 +114,7 @@ No such config, or want something else here? Use `bloodwork.json`. What it says 
 | `setup` | Files to load before each test file. |
 | `mutate` | Where to plant bugs: files, folders, or `file.ts#name`. Default: all your tests import. |
 | `runtime` | What runs your tests: `"node"`, `"bun"` or `"deno"`. Default: `"node"`. |
-| `workers` | How many processes to use. Default: one for each processor, 8 at most. |
+| `workers` | How many processes to use. Default: one for each processor, 8 at most, or 16 for `mutate`. |
 | `network` | Hosts the tests may reach. This machine is always allowed; `"*"` allows all. Other hosts are blocked. |
 | `replace` | Packages to swap for your own file: `{ "stripe": "test/stripe.ts" }`. |
 | `keepLoaded` | Slow files to load once per process instead of once per test file. |
@@ -152,8 +154,10 @@ for m in report.mutants { if m.verdict is .Missed { std.sys.Stdio.eprintln("${m.
 
 1. Blood reads the TypeScript, removes the types and writes JavaScript. No line moves. It keeps the result in one file, and the next run translates only what changed.
 2. For `mutate`, it plants every bug at once. Each stays off until its number is called, so code loads once and not once per bug.
-3. The first run of each test file shows which tests reach which bug. Only those run again.
-4. It tries one bug at a time, because one bug can hide another. A bug counts as missed only after every test that reaches it passed with that bug alone.
+3. The first run of each test file shows which tests reach which bug, and which random cases in them. Only those run again.
+   A bug that would never have changed a value there needs no run at all. And one run decides every bug that acts just like the one it tries.
+4. It tries one bug at a time, because one bug can hide another. A bug counts as missed only after every test that reaches it passed with that bug alone, in code that was just loaded. Code that remembers an earlier answer, like a cache, would hide the bug.
+   Only one kind shares a run: bugs in code that runs once while the file loads, in a part of your code this test file never calls and another one does. If that run fails, each is tried alone.
 5. A catch counts when a test fails, or takes too long, twice with the bug and passes without it in between.
 6. It remembers the answers in `node_modules/.cache/bloodwork`. The next `mutate` tries only the bugs whose test files could give another answer.
 
@@ -184,6 +188,8 @@ It cannot see everything. A test that depends on the clock, on random values, on
 - For Vitest tests: `vi.mock()` must stand at the top level. `it.concurrent` tests run one by one. `jsdom` and `happy-dom` are not supported.
 - A test that checks the source text of a function can differ, because nothing is reformatted.
 - Tested on macOS (Apple silicon) and Linux. No Windows.
+- `mutate` loads your code again for each bug it may call missed, but not packages or `keepLoaded` files. What those remember can still hide a bug.
+- A failed first run in `mutate` is tried again next to the other files, not on its own.
 - Blood is young and still changes. This version is built with Blood 0.0.19, set in `package.blood`.
 
 ## Work on it

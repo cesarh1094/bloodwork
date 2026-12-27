@@ -1,6 +1,8 @@
 namespace bloodwork.workshop
 
 const MOST_WORKERS: u64 = 8
+/// Trying bugs is all work and little loading, so more processes still help.
+const MOST_PLANTERS: u64 = 16
 
 /// Everything a run needs on disk before Node starts.
 pub struct Workshop {
@@ -9,6 +11,8 @@ pub struct Workshop {
     pub project: bloodwork.settings.Project
     pub links: bloodwork.links.Web
     pub workers: u64
+    /// For `mutate`.
+    pub planters: u64
     pub options: str
     /// What ran, and with which environment. Only its hash is kept.
     pub version: str
@@ -71,6 +75,7 @@ pub fn open(given: bloodwork.settings.Settings) -> Workshop needs { std.sys.Fs, 
         links: bloodwork.links.Web.new()
         project
         workers: if settings.workers > 0 { settings.workers } else { std.num.clamp(found.processors, 1, MOST_WORKERS) }
+        planters: if settings.workers > 0 { settings.workers } else { std.num.clamp(found.processors, 1, MOST_PLANTERS) }
         settings
         options: found.options.clone()
         version: found.version.clone()

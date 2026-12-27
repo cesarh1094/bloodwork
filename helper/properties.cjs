@@ -243,7 +243,7 @@ const generators = {
 };
 
 /** Stands in for `fast-check`. Blood makes the cases and shrinks the failures. */
-module.exports = function createProperties({ blood, shared, shrinks, explore }) {
+module.exports = function createProperties({ blood, shared, shrinks, explore, casesOf }) {
   const made = new Map();
 
   const ask = (verb, request) => {
@@ -296,19 +296,35 @@ module.exports = function createProperties({ blood, shared, shrinks, explore }) 
       numRuns = 100,
       examples = []
     } = { ...shared, ...given };
+    const cases = casesOf(examples.length + numRuns);
     for (const [index, example] of examples.entries()) {
+      if (!cases.isWanted(index)) {
+        continue;
+      }
+      cases.start(index);
       const error = yield example;
+      cases.end();
       if (error) {
+        cases.failed(index);
         throw describe(error, index, example, wanted);
       }
     }
     const shape = JSON.stringify(parts.shape);
     const seed = wanted >>> 0;
     const from = new Drawn(casesFor(shape, seed, numRuns));
+    const skip = skipper(parts.shape);
     for (let index = 0; index < numRuns; index += 1) {
+      const which = examples.length + index;
+      if (!cases.isWanted(which)) {
+        skip(from, 1);
+        continue;
+      }
       const { at } = from;
+      cases.start(which);
       let error = yield parts.read(from);
+      cases.end();
       if (error) {
+        cases.failed(which);
         from.at = at;
         let args = parts.read(from);
         let verdicts = '';
