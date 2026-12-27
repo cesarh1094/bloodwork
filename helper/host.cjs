@@ -74,6 +74,7 @@ const modules = createModules({
     return loader.compile(path, index);
   },
   looksFor: (path) => traced?.looksFor(path),
+  stars: built.stars,
   aliases: built.aliases,
   keepLoaded: settings.keepLoaded,
   replace: settings.replace,

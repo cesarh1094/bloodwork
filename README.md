@@ -169,7 +169,7 @@ Every process may use 1.5 GB of memory at first. A test file that needs more get
 
 An `index.ts` often passes on names from hundreds of files. With `"sideEffects": false` in your `package.json`, a test that imports one name from it translates and loads one file, not all of them. So does `import * as shop`, when the test only uses it as `shop.price`. That line says no file does something just by loading, and bundlers follow the same rule. Without it, everything loads.
 
-`export *` still loads everything. So does an `import * as shop` that is used in any other way, such as `Object.keys(shop)`.
+The same goes for `export *`: bloodwork reads which file has the name. Everything loads when a test uses `shop` in any other way, such as `Object.keys(shop)`.
 
 ### What it remembers
 

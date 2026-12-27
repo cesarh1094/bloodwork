@@ -102,6 +102,7 @@ pub fn Workshop.note(w: Workshop, planted: str, changed: Vec<str>, details: bool
         options: w.options.clone()
         settings: w.settings.clone()
         aliases: w.project.aliases.clone()
+        stars: if w.settings.replace.keys().any({ k => k.starts_with(".") || bloodwork.imports.resolve(w.project.aliases, "", k) is .Some(_) }) { Map.new() } else { w.links.stars() }
     })
     let path = if planted.is_empty() { "${w.root}/setup-${std.hash.fnv1a(std.bytes.of_str(text))}.json" } else { "$planted/setup.json" }
     bloodwork.translate.save(path, text)?

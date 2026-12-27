@@ -9,6 +9,7 @@ const packages = new Map();
 const plans = new Map();
 let wanted;
 let looksFor;
+let starsOf;
 let index;
 
 /** The nearest package.json decides whether its files may stay away. `files` are all the places it could be. */
@@ -42,6 +43,7 @@ function packageOf(request, module) {
 }
 
 const WRAPS = [(source) => source, (source) => __default(source), (source) => __star(source)];
+const STAR = 3;
 /** Asked for next to other names: this file needs those now, and may come to any other later. */
 const ALL = '*';
 /** Called as `all.name()`, this function gets all names as `this`. Nobody can look into native ones. */
@@ -106,16 +108,37 @@ globalThis.__pass = (module, request, load, names) => {
 /** Where each name of an index comes from. Its text stays the same, so once per process is enough. */
 function planOf(module, lines) {
   if (!plans.has(module.filename)) {
-    const plan = { lines: lines(), names: new Map(), files: new Set(), isQuiet: true };
-    for (const line of plan.lines) {
-      const { isQuiet, files } = packageOf(line[0], module);
+    const plan = { lines: lines(), names: undefined, files: new Set(), isQuiet: true };
+    for (const [from] of plan.lines) {
+      const { isQuiet, files } = packageOf(from, module);
       plan.isQuiet &&= isQuiet;
       files.forEach((file) => plan.files.add(file));
-      Object.keys(line[2]).forEach((name) => plan.names.set(name, line));
     }
+    plan.stars = plan.lines.filter(([, wrap]) => wrap === STAR);
     plans.set(module.filename, plan);
   }
   return plans.get(module.filename);
+}
+
+/** For each name: the file, how to wrap it, the name there, and whether it comes from `export *`. */
+function namesOf({ lines }, stars) {
+  const names = new Map();
+  let star = 0;
+  for (const [from, wrap, own] of lines) {
+    if (wrap === STAR) {
+      for (const name of stars[star]) {
+        if (!names.has(name)) {
+          names.set(name, { from, wrap: 0, inner: name, isStar: true });
+        }
+      }
+      star += 1;
+    } else {
+      for (const [name, inner] of Object.entries(own)) {
+        names.set(name, { from, wrap, inner });
+      }
+    }
+  }
+  return names;
 }
 
 /**
@@ -123,47 +146,101 @@ function planOf(module, lines) {
  * A name goes on the exports when somebody asks for it, so thousands of them cost nothing in a test that uses three.
  */
 globalThis.__index = (module, require, lines) => {
-  const { exports } = module;
+  const { exports, filename } = module;
   const plan = planOf(module, lines);
-  const loadOf = ([from, wrap]) => (inner) => WRAPS[wrap](inner ? require(from, inner) : require(from));
-  if (!plan.isQuiet) {
-    plan.lines.forEach((line) => __pass(module, line[0], loadOf(line), line[2]));
+  const loadOf = (from, wrap) => (inner) => WRAPS[wrap](inner ? require(from, inner) : require(from));
+  const run = () => {
+    for (const [from, wrap, own] of plan.lines) {
+      if (wrap === STAR) {
+        __everything(require(from), exports);
+      } else {
+        __pass(module, from, loadOf(from, wrap), own);
+      }
+    }
+  };
+  plan.files.forEach(looksFor);
+  const stars = plan.isQuiet && plan.stars.length ? starsOf(filename) : [];
+  if (!plan.isQuiet || !stars) {
+    run();
     return;
   }
-  plan.files.forEach(looksFor);
+  plan.names ??= namesOf(plan, stars);
   const passed = passedBy(module);
   const { loads } = passed;
-  const add = (name) => {
-    const line = plan.names.get(name);
-    loads.set(name, place(module, name, line[2][name], loadOf(line)));
-  };
+  let isPlaced = false;
   let isWhole = false;
-  passed.show = (names) => {
+  const remove = () =>
+    Object.entries(Object.getOwnPropertyDescriptors(exports)).filter(
+      ([name, { configurable }]) => configurable && delete exports[name]
+    );
+  /** The files behind `export *` say themselves what they give. They load first, so one that fails changes nothing here. */
+  const openAll = () => {
     if (isWhole) {
       return;
     }
-    if (names && !names.includes(ALL)) {
-      names.filter((name) => plan.names.has(name) && !Object.hasOwn(exports, name)).forEach(add);
-      return;
-    }
     isWhole = true;
-    for (const name of plan.names.keys()) {
-      const known = Object.getOwnPropertyDescriptor(exports, name);
-      if (known) {
-        // Names keep the order of the index, whoever asked for one first.
-        delete exports[name];
+    try {
+      plan.stars.forEach(([from]) => require(from));
+    } catch (error) {
+      isWhole = false;
+      throw error;
+    }
+    const loaded = remove().filter(([name]) => !loads.has(name));
+    loads.clear();
+    run();
+    for (const [name, known] of loaded) {
+      if (Object.hasOwn(exports, name)) {
         Object.defineProperty(exports, name, known);
+        loads.delete(name);
+      }
+    }
+  };
+  const add = (name) => {
+    const { from, wrap, inner, isStar } = plan.names.get(name);
+    const load = loadOf(from, wrap);
+    const checked = () => {
+      const found = load(inner);
+      if (!(inner in found)) {
+        openAll();
+      }
+      return found;
+    };
+    loads.set(name, place(module, name, inner, isStar ? checked : load));
+  };
+  /** Makes a place for every name, in the order of the index, whoever asked for one first. */
+  const placeAll = () => {
+    isPlaced = true;
+    const known = new Map(remove());
+    for (const name of plan.names.keys()) {
+      if (known.has(name)) {
+        Object.defineProperty(exports, name, known.get(name));
       } else {
         add(name);
       }
     }
   };
+  passed.show = (names) => {
+    if (isWhole) {
+      return;
+    }
+    const isUnknown = (name) => name !== ALL && !plan.names.has(name);
+    if (plan.stars.length && (!names || names.some(isUnknown))) {
+      openAll();
+    } else if (isPlaced) {
+      return;
+    } else if (!names || names.includes(ALL)) {
+      placeAll();
+    } else {
+      names.filter((name) => !isUnknown(name) && !Object.hasOwn(exports, name)).forEach(add);
+    }
+  };
 };
 
 module.exports = {
-  /** Who wants to know which package.json files were read. */
-  tell(told) {
+  /** Who wants to know which package.json files were read, and who knows the names each `export *` of an index gives. */
+  tell(told, stars) {
     looksFor = told;
+    starsOf = stars;
   },
   /** The file that passes on names from the one that loads now. */
   openIndex: () => index,

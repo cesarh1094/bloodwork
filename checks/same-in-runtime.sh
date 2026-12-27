@@ -13,7 +13,7 @@ ends() {
   grep -Eq "$wanted" "$here/out.txt" || { echo "$folder: expected $wanted" >&2; cat "$here/out.txt" >&2; exit 1; }
   echo "ok ${folder/$here/files of its own} $*"
 }
-ends self '^46 passed, 0 failed'
+ends self '^49 passed, 0 failed'
 ends self/vitest '^89 passed, 0 failed'
 ends self/jest '^2 passed, 0 failed'
 ends self/hungry '^1 passed, 0 failed'
