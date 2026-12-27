@@ -62,49 +62,54 @@ fn whole_between(mut t: std.Tape, min: i64, max: i64) -> i64 {
     0 - near_ends(mut t, 0, below).to_i64()
 }
 
-/// Writes one random value as JSON. A pick is its index, and a choice is `[index, value]`.
-pub fn Shape.draw(s: Shape, mut t: std.Tape, mut out: str) {
+/// Writes a number from `min` to `max` in as few bytes as that range needs: how far it is from `min`, in one
+/// byte or four, or else the number itself as a JavaScript number.
+fn write(mut out: std.bytes.Bytes, n: i64, min: i64, max: i64) {
+    let span = (max - min).to_u64()
+    if span < 0x100 { out.push_byte((n - min).to_u8()) }
+    else if span < 0x1_0000_0000 { out.push_u32_le((n - min).to_u32()) }
+    else { out.push_u64_le(n.to_f64().to_bits()) }
+}
+
+fn write_choice(mut out: std.bytes.Bytes, choice: u64, count: u64) { write(mut out, choice.to_i64(), 0, count.to_i64() - 1) }
+
+/// Writes one random value: its numbers one after another. A flag is 0 or 1, a pick is its index, a list starts
+/// with its length, and a choice with its index. `helper/draw.cjs` reads them back.
+pub fn Shape.draw(s: Shape, mut t: std.Tape, mut out: std.bytes.Bytes) {
     match s {
-        .Whole { min, max } => out.push("${whole_between(mut t, min, max)}")
-        .Flag => out.push(if t.bool() { "true" } else { "false" })
-        .Pick(count) => out.push("${t.pick(count)}")
-        .Same => out.push("0")
+        .Whole { min, max } => write(mut out, whole_between(mut t, min, max), min, max)
+        .Flag => write_choice(mut out, if t.bool() { 1 } else { 0 }, 2)
+        .Pick(count) => write_choice(mut out, t.pick(count), count)
+        .Same => {}
         .List { min, max, of } => {
             let slot = t.at
             let count = t.uint_span(min, max)
-            out.push("[")
-            for i in 0..count {
-                if i > 0 { out.push(",") }
+            write(mut out, count.to_i64(), min.to_i64(), max.to_i64())
+            for _ in 0..count {
                 let start = t.at
                 of.view().draw(mut t, mut out)
                 t.mark(slot, start)
             }
-            out.push("]")
         }
-        .All(parts) => {
-            out.push("[")
-            for i in 0..parts.len() {
-                if i > 0 { out.push(",") }
-                parts[i].draw(mut t, mut out)
-            }
-            out.push("]")
-        }
+        .All(parts) => for part in parts { part.draw(mut t, mut out) }
         .One(parts) => {
             let choice = t.pick(parts.len())
-            out.push("[$choice,")
+            write_choice(mut out, choice, parts.len())
             parts[choice].draw(mut t, mut out)
-            out.push("]")
         }
     }
 }
 
 /// Case number `i` uses seed `seed + i`, so one case can be made again on its own.
-pub fn cases(s: Shape, seed: u64, count: u64) -> str {
-    let out = ""
+pub fn cases(s: Shape, seed: u64, count: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let t = std.tape.fresh_biased(seed)
     for i in 0..count {
-        let t = std.tape.fresh_biased(seed.wrapping_add(i))
+        t.draws.clear()
+        t.spans.clear()
+        t.at = 0
+        t.rng = std.rand.seeded(seed.wrapping_add(i))
         s.draw(mut t, mut out)
-        out.push("\n")
     }
     out
 }
@@ -115,23 +120,29 @@ fn kept(t: std.Tape) -> std.Tape {
     same
 }
 
+/// A smaller case to try next, or the smallest one found.
+pub struct Smaller {
+    pub case: std.bytes.Bytes
+    pub is_last: bool
+}
+
 /// Makes a failing case smaller. `verdicts` holds one letter for each smaller case tried so far: F when it
-/// still failed, P when it passed. Returns the next case to try, or `=` and the smallest one found.
-pub fn smaller(s: Shape, seed: u64, verdicts: str, budget: u64) -> str {
+/// still failed, P when it passed.
+pub fn smaller(s: Shape, seed: u64, verdicts: str, budget: u64) -> Smaller {
     let first = std.tape.fresh_biased(seed)
-    let best = ""
+    let best = std.bytes.Bytes.new()
     s.draw(mut first, mut best)
     let cursor = verify.ShrinkCursor.new(kept(first), budget)
     let tried: u64 = 0
     while verify.ShrinkCursor.next_candidate(mut cursor) is .Some(candidate) {
         let t = std.Tape.replaying_strict(candidate.draws)
-        let case = ""
+        let case = std.bytes.Bytes.new()
         s.draw(mut t, mut case)
         if t.bad is .Some(_) {
             verify.ShrinkCursor.record_reject(mut cursor)
             continue
         }
-        if tried == verdicts.len() { return case }
+        if tried == verdicts.len() { return Smaller { case: move case, is_last: false } }
         if verdicts.byte(tried) == 'F' {
             if verify.ShrinkCursor.record_tape(mut cursor, kept(t)) { best = move case }
         } else {
@@ -139,5 +150,5 @@ pub fn smaller(s: Shape, seed: u64, verdicts: str, budget: u64) -> str {
         }
         tried += 1
     }
-    "=$best"
+    Smaller { case: move best, is_last: true }
 }

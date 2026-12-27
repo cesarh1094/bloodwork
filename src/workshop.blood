@@ -66,12 +66,11 @@ pub fn open(given: bloodwork.settings.Settings) -> Workshop needs { std.sys.Fs, 
     let aliases = found.aliases.clone()
     for a in project.aliases { aliases.push(a.clone()) }
     project.aliases = aliases
-    let spare = found.processors
     Workshop {
         root: bloodwork.settings.CACHE
         links: bloodwork.links.Web.new()
         project
-        workers: if settings.workers > 0 { settings.workers } else { std.num.clamp(if spare > 3 { spare - 2 } else { spare }, 1, MOST_WORKERS) }
+        workers: if settings.workers > 0 { settings.workers } else { std.num.clamp(found.processors, 1, MOST_WORKERS) }
         settings
         options: found.options.clone()
         version: found.version.clone()

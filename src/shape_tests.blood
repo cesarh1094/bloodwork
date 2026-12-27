@@ -6,45 +6,71 @@ fn sample() -> Shape fails { NotFound, std.json.Bad } { Shape.from_json(std.json
 
 test "a case can be made again from its own seed" (seed: u64) {
     let s = sample()?
-    let all = cases(s, seed, 5).split("\n")
-    for i in 0..5u64 { assert cases(s, seed.wrapping_add(i), 1) == "${all[i]}\n" }
+    let one_by_one = std.bytes.Bytes.new()
+    for i in 0..5u64 { one_by_one.push_bytes(cases(s, seed.wrapping_add(i), 1)) }
+    let together = cases(s, seed, 5)
+    assert together.view_of() == one_by_one.view_of()
+}
+
+/// Reads back what `write` wrote.
+fn read(mut from: std.bytes.Reader, min: i64, max: i64) -> Option<i64> {
+    let span = (max - min).to_u64()
+    if span < 0x100 { return .Some(min + from.u8()?.to_i64()) }
+    if span < 0x1_0000_0000 { return .Some(min + from.u32_le()?.to_i64()) }
+    .Some(std.f64.from_bits(from.u64_le()?).to_i64())
+}
+
+fn only(min: i64, max: i64, bytes: [u8]) -> i64 {
+    let from = std.bytes.Reader.new(bytes)
+    read(mut from, min, max) ?? max + 1
 }
 
 test "values stay inside their shape" (seed: u64) {
-    let v = std.json.Value.parse(cases(sample()?, seed, 1).trim())?
-    let number = v.at(0)?.as_i64() ?? 99
+    let bytes = cases(sample()?, seed, 1)
+    let from = std.bytes.Reader.new(bytes)
+    let number = read(mut from, -5, 9) ?? 99
     assert number >= -5 && number <= 9
-    let list = v.at(1)?
-    assert list.len() >= 1 && list.len() <= 4
-    for i in 0..list.len() { assert (list.at(i)?.at(0)?.as_u64() ?? 9) < 3 }
+    let length = read(mut from, 1, 4) ?? 99
+    assert length >= 1 && length <= 4
+    for _ in 0..length {
+        let choice = read(mut from, 0, 2) ?? 99
+        assert choice < 3
+        if choice < 2 { assert (read(mut from, 0, 2) ?? 99) < 2 + choice }
+    }
+    assert from.remaining() == 0
 }
 
-fn smallest(s: Shape, seed: u64, fails: |i64| -> bool) -> Option<i64> fails { std.Malformed, std.Overflow } {
-    if !fails(std.num.parse_i64(cases(s, seed, 1).trim())?) { return .None }
+fn smallest(min: i64, max: i64, seed: u64, fails: |i64| -> bool) -> Option<i64> {
+    let s: Shape = .Whole { min: min, max: max }
+    if !fails(only(min, max, cases(s, seed, 1))) { return .None }
     let verdicts = ""
     let next = smaller(s, seed, verdicts, 256)
-    while !next.starts_with("=") {
-        verdicts.push(if fails(std.num.parse_i64(next)?) { "F" } else { "P" })
+    while !next.is_last {
+        verdicts.push(if fails(only(min, max, next.case)) { "F" } else { "P" })
         next = smaller(s, seed, verdicts, 256)
     }
-    .Some(std.num.parse_i64(next.replace("=", ""))?)
+    .Some(only(min, max, next.case))
 }
 
 test "a number shrinks to the one closest to zero that still fails" (seed: u64) {
-    let up: Shape = .Whole { min: 0, max: 100000 }
-    assert (smallest(up, seed, { n => n >= 700 })? ?? 700) == 700
-    let around: Shape = .Whole { min: -2147483648, max: 2147483647 }
-    assert (smallest(around, seed, { n => n >= 100 })? ?? 100) == 100
-    assert (smallest(around, seed, { n => n <= -100 })? ?? -100) == -100
-    let under: Shape = .Whole { min: -5000, max: -3 }
-    assert (smallest(under, seed, { n => n <= -40 })? ?? -40) == -40
+    assert (smallest(0, 100000, seed, { n => n >= 700 }) ?? 700) == 700
+    assert (smallest(-2147483648, 2147483647, seed, { n => n >= 100 }) ?? 100) == 100
+    assert (smallest(-2147483648, 2147483647, seed, { n => n <= -100 }) ?? -100) == -100
+    assert (smallest(-5000, -3, seed, { n => n <= -40 }) ?? -40) == -40
 }
 
-test "both ends of a range come up" (seed: u64) {
-    let ranges: Vec<(i64, i64)> = [(0, 100000), (-900, 70000), (-9000, -8)]
+test "both ends of a range come up, in one byte, four and eight" (seed: u64) {
+    let ranges: Vec<(i64, i64)> = [(-9, 246), (0, 256), (-900, 70000), (-9000, -8), (0, 4294967295), (0, 4294967296), (-9007199254740991, 9007199254740991)]
     for (min, max) in ranges {
-        let s: Shape = .Whole { min: min, max: max }
-        let all = "\n${cases(s, seed, 2000)}"
-        assert all.contains("\n$min\n") && all.contains("\n$max\n")
+        let bytes = cases(.Whole { min: min, max: max }, seed, 2000)
+        let from = std.bytes.Reader.new(bytes)
+        let least = max
+        let most = min
+        for _ in 0..2000 {
+            let n = read(mut from, min, max) ?? max + 1
+            least = std.num.min(least, n)
+            most = std.num.max(most, n)
+        }
+        assert least == min && most == max && from.remaining() == 0
     }
 }
