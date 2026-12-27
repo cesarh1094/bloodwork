@@ -6,15 +6,28 @@ pub fn where_it_stopped(path: str, source: str, r: bloodwork.tokens.Refused) -> 
     "$path:${found.line + 1}:${found.column + 1}: bloodwork expected ${r.want}"
 }
 
+pub struct Translated {
+    pub js: str
+    pub face: bloodwork.face.Face
+}
+
 /// The JavaScript for one file. A file bloodwork cannot read throws when a test loads it, so the other tests still run.
-pub fn file(path: str, source: str, interop: bool) -> str {
-    try { bloodwork.javascript.from_typescript(source, interop)? } catch {
+pub fn file(path: str, source: str, interop: bool) -> str { with_face(path, source, interop, []).js }
+
+/// The same, with what it takes and gives. `named` are the paths `bloodwork.imports.quoted` finds.
+pub fn with_face(path: str, source: str, interop: bool, named: Vec<str>) -> Translated {
+    let why = try {
+        let t = bloodwork.parse.read(source)?
+        let out = bloodwork.javascript.from_tree(t, interop)?
+        return Translated { js: out.js.clone(), face: bloodwork.face.read(t, out.uses, named) }
+    } catch {
         bloodwork.tokens.Refused { at, want } => {
             let why = std.json.encode(where_it_stopped(path, source, bloodwork.tokens.Refused { at, want }))
             "throw new SyntaxError($why);"
         }
         std.Malformed { .. } => "throw new SyntaxError(\"This file is not UTF-8 text\");"
     }
+    Translated { js: why, face: bloodwork.face.unread(named) }
 }
 
 /// Writes only what changed, and never half a file.

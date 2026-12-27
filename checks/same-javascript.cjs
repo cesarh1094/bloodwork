@@ -50,6 +50,9 @@ function face(code) {
       ) {
         exported.add(args[1].value);
       }
+      if (callee.name === '__pass') {
+        args[3].properties.forEach(({ key }) => exported.add(name(key)));
+      }
     },
     AssignmentExpression({ node: { left } }) {
       if (left.object?.name === 'exports') {

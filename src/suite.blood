@@ -87,7 +87,7 @@ pub fn all(o: bloodwork.Options) -> bloodwork.TestReport needs { std.sys.Process
     let w = bloodwork.workshop.open(o.settings)?
     if o.progress && !w.unused.is_empty() { std.sys.Stdio.eprintln(w.unused) }
     let (tests, spots) = choose(w.settings.tests, o.only)?
-    let _reached = w.stock(tests)?
+    let _reached = w.stock(tests, false)?
     by_time(mut tests)
     let setup = w.note("", [], true, o.name, spots)?
     let count = std.num.min(w.workers, tests.len())

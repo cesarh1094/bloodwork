@@ -107,6 +107,7 @@ pub fn serve(args: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Stdio } fails {
         "bloodwork:cases" => bloodwork.serving.cases()?
         "bloodwork:smaller" => bloodwork.serving.smaller()?
         "bloodwork:js" => bloodwork.serving.translated(args.get(1)?)?
+        "bloodwork:behind" => bloodwork.serving.behind(args.get(1)?)?
         _ => return false
     }
     true

@@ -32,4 +32,20 @@ done
 is 2 "with an empty pack"
 rm "$pack"
 is 2 "without a pack"
+
+echo '{ "sideEffects": false }' > package.json
+echo "export { price } from './one'; export { other } from './two'; export { last } from './three';" > src/price/index.ts
+for name in price=1:one other=2:two last=3:three; do echo "export const ${name%:*};" > "src/price/${name#*:}.ts"; done
+is 1 "through an index"
+grep -aq src/price/one.ts "$pack" || { echo "one.ts is used, but is not in the pack" >&2; exit 1; }
+if grep -aq src/price/two.ts "$pack"; then echo "translated two.ts, which no test uses" >&2; exit 1; fi
+echo "const path = ['.', 'price'].join('/'); it('sees all', async () => expect(Object.keys(await import(path)).sort()).toEqual(['last', 'other', 'price']));" > src/all.test.ts
+bloodwork > out.txt || { cat out.txt >&2; exit 1; }
+rm src/all.test.ts
+echo "export { other as price } from './two';" > src/price/index.ts
+is 2 "after the index takes the name from a file no test used before"
+echo '{}' > package.json
+echo "globalThis.tax = 1;" > src/price/three.ts
+echo "export { last } from './three'; export const price = globalThis.tax;" > src/price/index.ts
+is 1 "after files may no longer wait"
 echo "every change is seen"

@@ -161,6 +161,8 @@ pub struct Tree {
     pub edits: Vec<Edit>
     pub imports: Vec<Import>
     pub exports: Vec<Export>
+    /// The paths that only `import type` and `export type` name.
+    pub erased: Vec<str>
     pub enums: Vec<Enum>
     pub gaps: Vec<Gap>
     /// Whether the file imports or exports anything, types included.
@@ -168,7 +170,7 @@ pub struct Tree {
 }
 
 pub fn Tree.new(source: str) -> Tree {
-    Tree { source: source.clone(), nodes: [], root: 0, edits: [], imports: [], exports: [], enums: [], gaps: [], module: false }
+    Tree { source: source.clone(), nodes: [], root: 0, edits: [], imports: [], exports: [], erased: [], enums: [], gaps: [], module: false }
 }
 
 pub fn Tree.kids(t: Tree, n: u64) -> Vec<u64> {

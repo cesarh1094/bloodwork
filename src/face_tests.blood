@@ -1,0 +1,16 @@
+namespace bloodwork.face
+
+fn uses(source: str) -> str fails { bloodwork.tokens.Refused, std.Malformed } {
+    let t = bloodwork.parse.read(source)?
+    let face = read(t, bloodwork.javascript.from_tree(t, true)?.uses, bloodwork.imports.quoted([], source))
+    std.text.join(["${u.path} ${u.name}".trim().clone() for u in face.uses], ", ")
+}
+
+test "a file uses the names it imports, and not those that are only types" {
+    assert uses("import a, { b as c, D } from './e';\nimport type { F } from './f';\na(c as D);")? == "./e default, ./e b"
+}
+
+test "a path that also stands in another place means the whole file" {
+    assert uses("import { a } from './b';\njest.mock('./b');\na();")? == "./b a, ./b"
+    assert uses("import * as all from './b';\nimport './c';\nall.a();")? == "./b, ./c"
+}

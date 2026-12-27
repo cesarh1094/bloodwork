@@ -102,9 +102,9 @@ const loader = createLoader({ root, ...built });
 const modules = createModules({
   world,
   root,
-  compile(path) {
+  compile(path, index) {
     traced?.loads(path);
-    return loader.compile(path);
+    return loader.compile(path, index);
   },
   looksFor: (path) => traced?.looksFor(path),
   aliases: built.aliases,
