@@ -38,6 +38,8 @@ pub struct Command {
     pub cases: str = ""
     pub vendor: bool = false
     pub report: bool = false
+    /// Whether bugs are planted, so it counts which tests come to them.
+    pub cover: bool = false
 }
 
 /// A test Node found, and whether it should run.

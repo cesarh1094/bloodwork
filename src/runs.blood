@@ -181,7 +181,7 @@ fn Session.first(mut s: Session, file: u64, path: str, cover: bool, retried: str
     let run = bloodwork.results.FirstRun.new(retried)
     s.stale = true
     let was_roomy = s.host.roomy
-    let loaded = s.ask(bloodwork.host.Command { op: "load", file: path.clone(), report: true }, 120_000_000_000)
+    let loaded = s.ask(bloodwork.host.Command { op: "load", file: path.clone(), report: true, cover }, 120_000_000_000)
     if s.host.roomy && !was_roomy { return s.first(file, path, cover, retried) }
     let .Some(l) = loaded else {
         run.blame(LOADING, s.host.why)
@@ -196,7 +196,7 @@ fn Session.first(mut s: Session, file: u64, path: str, cover: bool, retried: str
         return run
     }
     run.found(l.tests)
-    let ran = s.ask(bloodwork.host.Command { op: "run", report: true }, 610_000_000_000)
+    let ran = s.ask(bloodwork.host.Command { op: "run", report: true, cover }, 610_000_000_000)
     if s.host.roomy && !was_roomy { return s.first(file, path, cover, retried) }
     let .Some(r) = ran else {
         run.stopped(s.host.at, RUNNING, "${s.host.why}. The other tests of this file have no result")

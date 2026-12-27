@@ -298,33 +298,28 @@ module.exports = function createProperties({ blood, shared, shrinks, explore, ca
     } = { ...shared, ...given };
     const cases = casesOf(examples.length + numRuns);
     for (const [index, example] of examples.entries()) {
-      if (!cases.isWanted(index)) {
+      if (cases && !cases.begin(index)) {
         continue;
       }
-      cases.start(index);
       const error = yield example;
-      cases.end();
       if (error) {
-        cases.failed(index);
+        cases?.failed(index);
         throw describe(error, index, example, wanted);
       }
     }
     const shape = JSON.stringify(parts.shape);
     const seed = wanted >>> 0;
     const from = new Drawn(casesFor(shape, seed, numRuns));
-    const skip = skipper(parts.shape);
+    const skip = cases && skipper(parts.shape);
     for (let index = 0; index < numRuns; index += 1) {
-      const which = examples.length + index;
-      if (!cases.isWanted(which)) {
+      if (cases && !cases.begin(examples.length + index)) {
         skip(from, 1);
         continue;
       }
       const { at } = from;
-      cases.start(which);
       let error = yield parts.read(from);
-      cases.end();
       if (error) {
-        cases.failed(which);
+        cases?.failed(examples.length + index);
         from.at = at;
         let args = parts.read(from);
         let verdicts = '';
@@ -347,6 +342,7 @@ module.exports = function createProperties({ blood, shared, shrinks, explore, ca
         throw describe(error, index, args, seed);
       }
     }
+    cases?.end();
   }
 
   const fitting = (build) => {

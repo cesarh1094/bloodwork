@@ -63,6 +63,9 @@ module.exports = function createBugs() {
   };
   /** Writes down what ran until now, before something else begins. */
   const settle = () => {
+    if (!recent.size) {
+      return;
+    }
     for (const [id, times] of recent) {
       const one = entry(id);
       one.hits += times;
@@ -146,9 +149,9 @@ module.exports = function createBugs() {
       watcher.forget();
     },
     /** Several bugs at once are only for while a file loads, in the order in which it comes to them. */
-    activate({ op, on: [next, ...others], hitLimit, report, tests, cases }) {
+    activate({ op, on: [next, ...others], hitLimit, cover, tests, cases }) {
       const isOver = others.length > 0 && op === 'run';
-      const now = isOver ? QUIET : next ?? (report ? COUNTING : QUIET);
+      const now = isOver ? QUIET : next ?? (cover ? COUNTING : QUIET);
       queue = isOver ? [] : others;
       if (now !== globalThis.__on) {
         watcher.forget();
@@ -178,29 +181,34 @@ module.exports = function createBugs() {
       settle();
       return [...reached].map(describe);
     },
-    /** For a property with this many cases: which of them must run, and what they come to. */
+    /** For a property with this many cases: which of them must run, and what they come to. Nothing without planted bugs: then all run. */
     casesOf(size) {
+      if (globalThis.__on === QUIET && !chosen && !isAgain) {
+        return undefined;
+      }
       opened += 1;
       const nth = opened;
       sizes.set(test, { ...sizes.get(test), [nth]: size });
       const own = chosen?.[test];
       const bits = own?.[nth] && Buffer.from(own[nth], 'hex');
       return {
-        isWanted(index) {
-          if (isAgain && nth === last.nth) {
-            return index === last.index;
+        /** Says whether this case must run. What runs from now on belongs to it. */
+        begin(index) {
+          const isWanted =
+            isAgain && nth === last.nth ? index === last.index : !own || Boolean(bits && hasBit(bits, index));
+          if (isWanted) {
+            settle();
+            at = { nth, index };
           }
-          return !own || Boolean(bits && hasBit(bits, index));
-        },
-        start(index) {
-          settle();
-          at = { nth, index };
+          return isWanted;
         },
         end() {
           settle();
           at = undefined;
         },
         failed(index) {
+          settle();
+          at = undefined;
           if (bug !== undefined) {
             last = { file, bug, test, nth, index };
           }
