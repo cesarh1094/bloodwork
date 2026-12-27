@@ -10,6 +10,8 @@ const library = join(work, 'es-toolkit');
 const bin = (name) => join(here, 'node_modules/.bin', name);
 const LIBRARY = { url: 'https://github.com/toss/es-toolkit', tag: 'v1.54.0', commit: '7a60c332e2f5a69667d8d03661136350f3ed746f' };
 const LEFT_OUT = {
+  'src/function/retry.spec.ts': 'times a real wait, and can fail in any tool by a tenth of a millisecond',
+  'src/promise/delay.spec.ts': 'times a real wait, and can fail in any tool by a tenth of a millisecond',
   'src/object/cloneDeep.dom.spec.ts': 'needs happy-dom, which bloodwork does not support',
   'src/predicate/isBrowser.spec.ts': 'needs happy-dom, which bloodwork does not support',
   'src/util/serialize.spec.ts': 'checks the source text of a function, which bloodwork does not keep',

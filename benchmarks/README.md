@@ -100,7 +100,7 @@ All tests of [es-toolkit](https://github.com/toss/es-toolkit) 1.54.0, in 704 fil
 | Rstest, nothing kept apart | 8.34 s | 8.39 s | 10.6 s | 5166, 3 fail |
 <!-- end -->
 
-Seven more test files are left out, because one of the tools cannot run them. [`own.mjs`](own.mjs) names each one, with the reason.
+Nine more test files are left out: seven that one of the tools cannot run, and two that time a real wait and can fail in any tool. [`own.mjs`](own.mjs) names each one, with the reason.
 
 ## Random input
 
