@@ -406,7 +406,7 @@ pub fn exported(t: bloodwork.tree.Tree, e: bloodwork.tree.Export) -> Set<str> {
     names
 }
 
-fn write_exports(t: bloodwork.tree.Tree, interop: bool, own: Set<str>, mut w: Work) {
+fn write_exports(t: bloodwork.tree.Tree, interop: bool, own: Set<str>, mut uses: Vec<bloodwork.face.Use>, mut w: Work) {
     let functions: Set<str> = Set.new()
     for kid in t.kids(t.root) { if is_function(t, kid) { let _new = functions.insert(t.mark(kid)) } }
     let later: Vec<str> = []
@@ -456,7 +456,10 @@ fn write_exports(t: bloodwork.tree.Tree, interop: bool, own: Set<str>, mut w: Wo
                     if w.waits {
                         let name = alias(e.from, t.imports.len() + i)
                         text.push("const $name = ${required(e.from, e.names, listed([b.outer.clone() for b in e.names]), interop, true, w.require)};")
-                        for b in e.names { text.push(getter(b.inner, "$name.${b.outer}")) }
+                        for b in e.names {
+                            text.push(getter(b.inner, "$name.${b.outer}"))
+                            uses.push(bloodwork.face.Use { path: unquoted(e.from), name: b.outer.clone() })
+                        }
                     } else {
                         text.push(pass(e.from, required(e.from, e.names, ", name", interop, false, w.require), e.names))
                     }
@@ -517,7 +520,7 @@ pub fn from_typescript(source: str, interop: bool) -> str fails { bloodwork.toke
 
 pub struct Output {
     pub js: str
-    /// The imports that are left in it.
+    /// What it loads as soon as it runs.
     pub uses: Vec<bloodwork.face.Use>
 }
 
@@ -577,7 +580,7 @@ pub fn from_tree(t: bloodwork.tree.Tree, interop: bool) -> Output fails { bloodw
     w.waits = w.waits || uses_vitest
     for name in w.global_vi.items_view() { w.first.push("const $name = ${w.require}(\"vitest\").$name;") }
     let uses = write_imports(t, interop, listed, mut w)
-    write_exports(t, interop, own, mut w)
+    write_exports(t, interop, own, mut uses, mut w)
     write_enums(t, mut w)
     lift_mocks(t, mut w)
     lift_vitest(t, mut w)

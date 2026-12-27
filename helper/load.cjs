@@ -44,9 +44,12 @@ module.exports = function createLoader({ root, pack, planted, changed, blood }) 
   const withBugs = new Set(changed);
   const compiled = new Map();
   const packed = openPack(pack);
+  /** What Blood translated late, because nobody could see before that a test needs it. */
+  const late = new Map();
+  const opened = new Set();
 
-  const translate = (path) => {
-    const { status, stdout, stderr } = spawnSync(blood, ['bloodwork:js', path], {
+  const ask = (verb, path) => {
+    const { status, stdout, stderr } = spawnSync(blood, [verb, path], {
       env,
       encoding: 'utf8',
       maxBuffer: 1 << 28
@@ -56,20 +59,30 @@ module.exports = function createLoader({ root, pack, planted, changed, blood }) 
     }
     return JSON.parse(stdout);
   };
-  const codeOf = (path) => {
+  const translate = (path, index) => {
+    if (index && !opened.has(index)) {
+      opened.add(index);
+      for (const [name, code] of Object.entries(ask('bloodwork:behind', relative(root, index)))) {
+        late.set(join(root, name), code);
+      }
+    }
+    return late.get(path) ?? ask('bloodwork:js', path);
+  };
+  const codeOf = (path, index) => {
     const name = relative(root, path);
     if (withBugs.has(name)) {
       return readFileSync(join(root, planted, `${name}.js`), 'utf8');
     }
     const found = packed.find(name, path);
-    return found ? packed.text(found) : translate(path);
+    return found ? packed.text(found) : translate(path, index);
   };
 
   return {
-    compile(path) {
+    /** `index` is the file that passes on names from this one, if that is why it loads. */
+    compile(path, index) {
       if (!compiled.has(path)) {
         // The inner block lets a file declare its own `__dirname` or `require`.
-        const code = codeOf(path);
+        const code = codeOf(path, index);
         const script = new vm.Script(`(function (${WRAPPER}) {"use strict";{${code}\n}})`, {
           filename: path
         });

@@ -137,7 +137,7 @@ pub fn all(o: bloodwork.Options) -> bloodwork.MutationReport needs { std.sys.Pro
     let started = std.sys.Clock.now()
     let w = bloodwork.workshop.open(o.settings)?
     let tests = bloodwork.imports.tests(w.settings.tests, [])?
-    let reached = w.stock(tests)?
+    let reached = w.stock(tests, true)?
     let wanted = if o.only.is_empty() { o.settings.mutate.clone() } else { o.only.clone() }
     let known_tests: Set<str> = Set.new()
     for t in tests { let _new = known_tests.insert(t.clone()) }

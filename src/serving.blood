@@ -21,3 +21,18 @@ pub fn translated(file: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys
     let text = bloodwork.translate.file(file, std.sys.Fs.read_text(file)?, bloodwork.settings.project()?.interop)
     std.sys.Stdio.write_out("${std.json.encode(text)}\n")?
 }
+
+/// All files an index passes names on from. Asking for them one by one would start this program thousands of times.
+pub fn behind(index: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, bloodwork.Problem } {
+    let project = bloodwork.settings.project()?
+    let face = bloodwork.translate.with_face(index, std.sys.Fs.read_text(index)?, project.interop, []).face
+    let paths = [p.clone() for p in face.stars]
+    for name in face.passed.keys() { if face.passed.lookup(name) is .Some(u) { paths.push(u.path) } }
+    let out: Map<str, str> = Map.new()
+    for path in paths {
+        let .Some(file) = bloodwork.imports.resolve(project.aliases, index, path) else { continue }
+        if !bloodwork.imports.is_source(file) || out.contains(file) { continue }
+        out.insert(file.clone(), bloodwork.translate.file(file, std.sys.Fs.read_text(file)?, project.interop))
+    }
+    std.sys.Stdio.write_out("${std.json.encode(out)}\n")?
+}

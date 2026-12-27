@@ -7,6 +7,7 @@ const passing = new WeakMap();
 const packages = new Map();
 let wanted;
 let looksFor;
+let index;
 
 /** The nearest package.json decides whether its files may stay away. `files` are all the places it could be. */
 function packageAt(folder) {
@@ -56,7 +57,15 @@ globalThis.__pass = (module, request, load, names) => {
   const all = Object.entries(names).map(([name, inner]) => {
     let found;
     const behind = () => {
-      found ??= load(inner);
+      if (found === undefined) {
+        const outer = index;
+        index = module.filename;
+        try {
+          found = load(inner);
+        } finally {
+          index = outer;
+        }
+      }
       return found;
     };
     Object.defineProperty(exports, name, {
@@ -80,6 +89,8 @@ module.exports = {
   tell(told) {
     looksFor = told;
   },
+  /** The file that passes on names from the one that loads now. */
+  openIndex: () => index,
   /** Like `module.require(request)`, for a file that uses only these names. No names means all. */
   ask(module, request, names) {
     wanted = names.length ? names : undefined;

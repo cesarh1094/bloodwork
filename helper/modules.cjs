@@ -3,7 +3,7 @@ const { statSync } = require('node:fs');
 const { basename, dirname, isAbsolute, join, parse } = require('node:path');
 const { Pending, settled } = require('./interop.cjs');
 const mocker = require('./mocks.cjs');
-const { ask, asked, take, tell } = require('./passes.cjs');
+const { ask, asked, openIndex, take, tell } = require('./passes.cjs');
 const createPropertyTests = require('./prop.cjs');
 const { withRequire } = require('./runtime.cjs');
 const strict = require('./strict.cjs');
@@ -386,7 +386,7 @@ module.exports = function createModules({
     require.cache = Module._cache;
     require.main = process.mainModule;
     require.extensions = Module._extensions;
-    const { run, saysJest } = compile(path);
+    const { run, saysJest } = compile(path, openIndex());
     const later = run.call(
       module.exports,
       module.exports,
