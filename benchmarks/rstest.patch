@@ -1,0 +1,90 @@
+diff --git a/frameworks/configs.mjs b/frameworks/configs.mjs
+index 2739420..09d59fc 100644
+--- a/frameworks/configs.mjs
++++ b/frameworks/configs.mjs
+@@ -8,3 +8,8 @@ export function configure(directory, framework, item) {
+   const coverage = `{ enabled: !!process.env.BENCH_COVERAGE, provider: process.env.BENCH_COVERAGE || 'v8', include: ['src/**/*.{ts,tsx}'], exclude: ['src/**/*.d.ts', 'src/features/*/index.ts'], reporter: ['json'], reportsDirectory: './coverage' }`
+-  if (framework.startsWith('jest')) {
++  if (framework === 'bloodwork') {
++    write(
++      join(directory, 'bloodwork.json'),
++      JSON.stringify({ tests: ['tests'], setup: [join(reporters, 'worker-probe.cjs')] }),
++    )
++  } else if (framework.startsWith('jest')) {
+     if (framework === 'jest-babel') {
+@@ -45,3 +50,3 @@ export default defineConfig({
+   oxc: { jsx: { runtime: 'automatic' } },
+-  test: { ${framework === 'vitest-vmForks' ? "pool: 'vmForks'," : ''}fsModuleCachePath: process.cwd() + '/.cache/vitest-modules', include: ['tests/**/*.test.{ts,tsx}'], environment: ${JSON.stringify(react ? 'jsdom' : 'node')},
++  test: { ${framework === 'vitest-vmForks' ? "pool: 'vmForks'," : framework === 'vitest-shared' ? "pool: 'threads', isolate: false," : ''}fsModuleCachePath: process.cwd() + '/.cache/vitest-modules', include: ['tests/**/*.test.{ts,tsx}'], environment: ${JSON.stringify(react ? 'jsdom' : 'node')},
+     setupFiles: [...(process.env.BENCH_BROWSER ? [] : [${workerProbe}]), ...${JSON.stringify(setup ? ['./tests/setup.ts'] : [])}], reporters: [new Reporter()],
+@@ -61,3 +66,3 @@ export default defineConfig({ include: ['tests/**/*.test.{ts,tsx}'], testEnviron
+   plugins: ${react ? '[pluginReact()]' : '[]'},
+-  ${framework === 'rstest-vmForks' ? "pool: 'vmForks'," : ''}
++  ${framework === 'rstest-vmForks' ? "pool: 'vmForks'," : framework === 'rstest-shared' ? 'isolate: false,' : ''}
+   ${framework === 'rstest-vmThreads' ? "pool: 'vmThreads'," : ''}
+diff --git a/frameworks/fixtures.mjs b/frameworks/fixtures.mjs
+index 3a77cec..a2f7366 100644
+--- a/frameworks/fixtures.mjs
++++ b/frameworks/fixtures.mjs
+@@ -15,3 +15,3 @@ export const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+ export const frameworks = ['jest', 'vitest', 'rstest']
+-export const supportedFrameworks = [...frameworks, 'vitest-vmForks', 'rstest-vmForks', 'rstest-vmThreads', 'jest-babel']
++export const supportedFrameworks = [...frameworks, 'vitest-vmForks', 'rstest-vmForks', 'rstest-vmThreads', 'jest-babel', 'bloodwork', 'vitest-shared', 'rstest-shared']
+ export function frameworkFamily(framework) {
+diff --git a/frameworks/order.mjs b/frameworks/order.mjs
+index 28318f9..9b961cf 100644
+--- a/frameworks/order.mjs
++++ b/frameworks/order.mjs
+@@ -3,2 +3,5 @@ export function selectedFor(group, requested) {
+     return requested.filter((f) => ['vitest', 'rstest'].includes(f))
++  // bloodwork runs neither JSX nor jsdom.
++  if (['react', 'minimal-react'].includes(group.item.id))
++    return requested.filter((f) => f !== 'bloodwork')
+   return requested
+diff --git a/frameworks/run.mjs b/frameworks/run.mjs
+index b2c0c8e..915e0fb 100644
+--- a/frameworks/run.mjs
++++ b/frameworks/run.mjs
+@@ -45,2 +45,14 @@ import { selectCases } from '../scripts/lib/selection.mjs'
+ import { parseRstestVersion, prepareDependencies } from './dependencies.mjs'
++// bloodwork prints its report; the other frameworks write theirs from a reporter.
++function writeBloodworkCounts(stdoutPath, countPath) {
++  const report = JSON.parse(readFileSync(stdoutPath, 'utf8'))
++  writeFileSync(countPath, JSON.stringify({
++    files: report.files.length,
++    tests: report.passed + report.failed + report.skipped,
++    passed: report.passed,
++    failed: report.failed,
++    skipped: report.skipped,
++    errors: report.files.filter((f) => f.failures.length || f.retried).length,
++  }))
++}
+ const { values } = parseArgs({
+@@ -158,2 +170,3 @@ const jestConfigRequire = createRequire(jestCliRequire.resolve('jest-config/pack
+ resolved['babel-jest'] = JSON.parse(readFileSync(jestConfigRequire.resolve('babel-jest/package.json'))).version
++resolved.bloodwork = JSON.parse(readFileSync(join(dependencyRoot, 'node_modules/bloodwork/package.json'))).version
+ const directory = join(
+@@ -259,3 +272,3 @@ try {
+         item.id,
+-        frameworkFamily(framework) + '.config.' + (frameworkFamily(framework) === 'jest' ? 'cjs' : 'mjs'),
++        framework === 'bloodwork' ? 'bloodwork.json' : frameworkFamily(framework) + '.config.' + (frameworkFamily(framework) === 'jest' ? 'cjs' : 'mjs'),
+       )
+@@ -335,3 +348,5 @@ try {
+       resolve(pkgPath, '..', bin),
+-      ...(frameworkFamily(framework) === 'jest'
++      ...(framework === 'bloodwork'
++        ? ['--json']
++        : frameworkFamily(framework) === 'jest'
+         ? ['--config', 'jest.config.cjs']
+@@ -353,2 +368,3 @@ try {
+     })
++    if (framework === 'bloodwork') writeBloodworkCounts(prefix + '.stdout.log', countPath)
+     const counts = existsSync(countPath)
+diff --git a/frameworks/workers.mjs b/frameworks/workers.mjs
+index 8dc8ce4..f987e9e 100644
+--- a/frameworks/workers.mjs
++++ b/frameworks/workers.mjs
+@@ -7,2 +7,3 @@ export const slotVariables = {
+   rstest: 'RSTEST_WORKER_ID',
++  bloodwork: 'JEST_WORKER_ID',
+ }
