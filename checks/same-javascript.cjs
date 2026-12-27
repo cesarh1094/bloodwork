@@ -53,6 +53,12 @@ function face(code) {
       if (callee.name === '__pass') {
         args[3].properties.forEach(({ key }) => exported.add(name(key)));
       }
+      if (callee.name === '__index') {
+        for (const { elements } of args[2].body.elements) {
+          requires.push(textOf(elements[0]));
+          elements[2].properties.forEach(({ key }) => exported.add(name(key)));
+        }
+      }
     },
     AssignmentExpression({ node: { left } }) {
       if (left.object?.name === 'exports') {
