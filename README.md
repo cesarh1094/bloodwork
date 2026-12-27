@@ -153,7 +153,7 @@ for m in report.mutants { if m.verdict is .Missed { std.sys.Stdio.eprintln("${m.
 1. Blood reads the TypeScript, removes the types and writes JavaScript. No line moves. It keeps the result in one file, and the next run translates only what changed.
 2. For `mutate`, it plants every bug at once. Each stays off until its number is called, so code loads once and not once per bug.
 3. The first run of each test file shows which tests reach which bug. Only those run again.
-4. Where tests are slow, it tries several bugs at once. All pass: one run did the work of many. One fails: it looks for the bug that did it. One bug can hide another, so a bug counts as missed only after it passed alone, or in groups that share no other bug.
+4. It tries one bug at a time, because one bug can hide another. A bug counts as missed only after every test that reaches it passed with that bug alone.
 5. A catch counts when a test fails, or takes too long, twice with the bug and passes without it in between.
 6. It remembers the answers in `node_modules/.cache/bloodwork`. The next `mutate` tries only the bugs whose test files could give another answer.
 

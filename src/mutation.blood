@@ -37,10 +37,10 @@ fn first_run(s: Shared, file: u64) needs { bloodwork.runs.Runs } {
     s.state.with { mut p => p.ran(file, run, idle) }
 }
 
-fn try_mutants(s: Shared, file: u64, covers: Vec<u64>) needs { bloodwork.runs.Runs } {
-    let c = s.state.with { mut p => p.case_of(file, covers) }
-    let seen = bloodwork.trial.some(mut c)
-    s.state.with { mut p => p.tried(c, covers, seen) }
+fn try_mutant(s: Shared, file: u64, cover: u64) needs { bloodwork.runs.Runs } {
+    let c = s.state.with { mut p => p.case_of(file, cover) }
+    let verdict = bloodwork.trial.one(mut c)
+    s.state.with { mut p => p.tried(c, verdict) }
 }
 
 fn work(s: Shared) needs { bloodwork.runs.Runs, std.sys.Clock } {
@@ -52,7 +52,7 @@ fn work(s: Shared) needs { bloodwork.runs.Runs, std.sys.Clock } {
             .Done => break
             .Wait => std.time.sleep(std.time.millis(5))
             .First(file) => first_run(s, file)
-            .Try { file, covers } => try_mutants(s, file, covers)
+            .Try { file, cover } => try_mutant(s, file, cover)
         }
     }
 }
