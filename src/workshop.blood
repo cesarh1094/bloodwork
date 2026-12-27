@@ -7,7 +7,7 @@ pub struct Workshop {
     pub root: str
     pub settings: bloodwork.settings.Settings
     pub project: bloodwork.settings.Project
-    pub links: bloodwork.imports.Links
+    pub links: bloodwork.links.Web
     pub workers: u64
     pub options: str
     /// What ran, and with which environment. Only its hash is kept.
@@ -69,7 +69,7 @@ pub fn open(given: bloodwork.settings.Settings) -> Workshop needs { std.sys.Fs, 
     let spare = found.processors
     Workshop {
         root: bloodwork.settings.CACHE
-        links: bloodwork.imports.Links { known: Map.new() }
+        links: bloodwork.links.Web.new()
         project
         workers: if settings.workers > 0 { settings.workers } else { std.num.clamp(if spare > 3 { spare - 2 } else { spare }, 1, MOST_WORKERS) }
         settings
