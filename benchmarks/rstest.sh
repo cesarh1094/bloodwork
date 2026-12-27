@@ -13,5 +13,7 @@ if [ ! -d "$bench" ]; then
 fi
 cd "$bench"
 pnpm --dir frameworks install --frozen-lockfile
+mkdir -p frameworks/node_modules/bloodwork
+tar xzf "$here/bloodwork.tgz" -C frameworks/node_modules/bloodwork --strip-components 1
 exec node frameworks/run.mjs --suites main --cases "$1" --runs "${2:-5}" --label "$1" \
   --frameworks bloodwork,jest,vitest,vitest-vmForks,vitest-shared,rstest,rstest-vmForks,rstest-shared

@@ -1,6 +1,6 @@
 // node own.mjs library|random|bugs [rounds] [folder,folder]   times bloodwork next to Vitest, Rstest and Stryker
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { availableParallelism, cpus } from 'node:os';
 import { join } from 'node:path';
 
@@ -35,6 +35,15 @@ const RANDOM = [
   ['map and filter', 'fc.integer({ min: 0, max: 10000 }).map((n) => n * 2).filter((n) => n % 3 !== 0)', '(n) => n % 2 === 0 && n % 3 !== 0'],
   ['unique lists', 'fc.uniqueArray(fc.integer({ min: 0, max: 100 }), { maxLength: 10 })', '(a) => new Set(a).size === a.length']
 ];
+
+function installBloodwork() {
+  const folder = join(here, 'node_modules/bloodwork');
+  rmSync(folder, { recursive: true, force: true });
+  mkdirSync(folder);
+  must('tar', ['xzf', join(here, 'bloodwork.tgz'), '-C', folder, '--strip-components', '1'], here);
+  rmSync(bin('bloodwork'), { force: true });
+  symlinkSync('../bloodwork/bloodwork.cjs', bin('bloodwork'));
+}
 
 function configure(folder, include, exclude = []) {
   const lists = `include: ${JSON.stringify(include)}, exclude: ${JSON.stringify(exclude)}`;
@@ -187,6 +196,7 @@ const jobs = {
   bugs: () => plant(Number(rounds))
 };
 mkdirSync(work, { recursive: true });
+installBloodwork();
 const result = {
   what,
   machine: `${cpus()[0].model}, ${availableParallelism()} processors`,

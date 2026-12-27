@@ -41,47 +41,8 @@ index 28318f9..9b961cf 100644
 +  if (['react', 'minimal-react'].includes(group.item.id))
 +    return requested.filter((f) => f !== 'bloodwork')
    return requested
-diff --git a/frameworks/package.json b/frameworks/package.json
-index 2a3b373..a06865c 100644
---- a/frameworks/package.json
-+++ b/frameworks/package.json
-@@ -6,2 +6,3 @@
-   "dependencies": {
-+    "bloodwork": "0.5.1",
-     "jest": "30.5.2",
-diff --git a/frameworks/pnpm-lock.yaml b/frameworks/pnpm-lock.yaml
-index d17dd8a..55007ff 100644
---- a/frameworks/pnpm-lock.yaml
-+++ b/frameworks/pnpm-lock.yaml
-@@ -64,2 +64,5 @@ importers:
-         version: 5.2.0-beta.3(@vitest/browser@5.2.0-beta.3)(vitest@5.2.0-beta.3)
-+      bloodwork:
-+        specifier: 0.5.1
-+        version: 0.5.1
-       dayjs:
-@@ -1953,2 +1956,8 @@ packages:
- 
-+  bloodwork@0.5.1:
-+    resolution: {integrity: sha512-WLtuGKfUeEoH/h69tsu/r4dCvrz8qN/svJLUjiUISx0vog8wf4xwGHn3ALFXOT3yzNSjLW5AQAIkoqg6hLBu3A==}
-+    engines: {node: '>=18'}
-+    os: [darwin, linux]
-+    hasBin: true
-+
-   body-parser@2.4.0:
-@@ -5613,2 +5622,4 @@ snapshots:
- 
-+  bloodwork@0.5.1: {}
-+
-   body-parser@2.4.0:
-diff --git a/frameworks/pnpm-workspace.yaml b/frameworks/pnpm-workspace.yaml
-index cc80800..cb16134 100644
---- a/frameworks/pnpm-workspace.yaml
-+++ b/frameworks/pnpm-workspace.yaml
-@@ -11 +11,2 @@ minimumReleaseAgeExclude:
-   - '@rsbuild/core@2.4.0-rc.0'
-+  - bloodwork@0.5.1
 diff --git a/frameworks/run.mjs b/frameworks/run.mjs
-index b2c0c8e..e22d19e 100644
+index b2c0c8e..915e0fb 100644
 --- a/frameworks/run.mjs
 +++ b/frameworks/run.mjs
 @@ -45,2 +45,14 @@ import { selectCases } from '../scripts/lib/selection.mjs'
@@ -99,19 +60,23 @@ index b2c0c8e..e22d19e 100644
 +  }))
 +}
  const { values } = parseArgs({
-@@ -259,3 +271,3 @@ try {
+@@ -158,2 +170,3 @@ const jestConfigRequire = createRequire(jestCliRequire.resolve('jest-config/pack
+ resolved['babel-jest'] = JSON.parse(readFileSync(jestConfigRequire.resolve('babel-jest/package.json'))).version
++resolved.bloodwork = JSON.parse(readFileSync(join(dependencyRoot, 'node_modules/bloodwork/package.json'))).version
+ const directory = join(
+@@ -259,3 +272,3 @@ try {
          item.id,
 -        frameworkFamily(framework) + '.config.' + (frameworkFamily(framework) === 'jest' ? 'cjs' : 'mjs'),
 +        framework === 'bloodwork' ? 'bloodwork.json' : frameworkFamily(framework) + '.config.' + (frameworkFamily(framework) === 'jest' ? 'cjs' : 'mjs'),
        )
-@@ -335,3 +347,5 @@ try {
+@@ -335,3 +348,5 @@ try {
        resolve(pkgPath, '..', bin),
 -      ...(frameworkFamily(framework) === 'jest'
 +      ...(framework === 'bloodwork'
 +        ? ['--json']
 +        : frameworkFamily(framework) === 'jest'
          ? ['--config', 'jest.config.cjs']
-@@ -353,2 +367,3 @@ try {
+@@ -353,2 +368,3 @@ try {
      })
 +    if (framework === 'bloodwork') writeBloodworkCounts(prefix + '.stdout.log', countPath)
      const counts = existsSync(countPath)
