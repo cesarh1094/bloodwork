@@ -17,6 +17,24 @@ pub fn Web.new() -> Web { Web { faces: Map.new(), ways: Map.new() } }
 
 pub fn Web.add(mut w: Web, path: str, face: bloodwork.face.Face) { w.faces.insert(path.clone(), face.clone()) }
 
+/// What this file loads as soon as it loads itself.
+pub fn Web.at_once(w: Web, path: str, mut packages: bloodwork.packages.Packages) -> Vec<bloodwork.face.Use> needs { std.sys.Fs } {
+    let .Some(face) = w.faces.get_view(path) else { return [] }
+    let out = [u.clone() for u in face.uses]
+    for star in face.stars { out.push(bloodwork.face.whole(star.clone())) }
+    for name in face.passed.keys() { if face.passed.lookup(name) is .Some(u) { if !packages.is_quiet(u.path) { out.push(u) } } }
+    out
+}
+
+/// What it loads when somebody uses this of it.
+pub fn Web.on_use(w: Web, use: bloodwork.face.Use) -> Vec<bloodwork.face.Use> {
+    let .Some(face) = w.faces.get_view(use.path) else { return [] }
+    if !use.name.is_empty() { return if face.passed.lookup(use.name) is .Some(u) { [u] } else { [] } }
+    let out: Vec<bloodwork.face.Use> = []
+    for name in face.passed.keys() { if face.passed.lookup(name) is .Some(u) { out.push(u) } }
+    out
+}
+
 /// Every file these files name, and what those name, themselves included.
 pub fn Web.reached(w: Web, starts: Vec<str>) -> Vec<str> {
     let seen: Set<str> = Set.new()

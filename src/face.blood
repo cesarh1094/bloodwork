@@ -28,7 +28,7 @@ pub fn whole(path: str) -> Use { Use { path: path.clone(), name: "" } }
 /// A file that bloodwork cannot read uses all it names.
 pub fn unread(named: Vec<str>) -> Face { Face { named: named.clone(), uses: [whole(p) for p in named], passed: Map.new(), stars: [], own: [], is_index: false } }
 
-/// `kept` are the imports that are left in the JavaScript. `named` are the paths `bloodwork.imports.quoted` finds.
+/// `kept` is what the JavaScript loads as soon as it runs. `named` are the paths `bloodwork.imports.quoted` finds.
 pub fn read(t: bloodwork.tree.Tree, kept: Vec<Use>, named: Vec<str>) -> Face {
     let face = unread(named)
     face.uses = kept.clone()
