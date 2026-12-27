@@ -9,14 +9,16 @@ const watch = require('./globals.cjs');
 const createLoader = require('./load.cjs');
 const createModules = require('./modules.cjs');
 const guardNetwork = require('./network.cjs');
+const createBugs = require('./bugs.cjs');
 const createProperties = require('./properties.cjs');
 const suites = require('./suite.cjs');
 const trace = require('./trace.cjs');
 const { ENV, createVitest, isVitestProject } = require('./vitest.cjs');
 
 const { now, fullName } = suites;
-const HOOK = 'hook';
 const CLOSE_MS = 5000;
+/** A test that hung often keeps what the cleanup waits for. */
+const HUNG_CLOSE_MS = 1000;
 const root = process.cwd();
 const { settings, details, name, spots, remember, ...built } = JSON.parse(
   fs.readFileSync(process.argv[2], 'utf8')
@@ -58,40 +60,7 @@ function write(line) {
 
 const send = (message) => write(`@${stringify(message)}`);
 
-const planted = {
-  on: new Set(),
-  hits: 0,
-  limit: Infinity,
-  test: undefined,
-  loading: new Map(),
-  byTest: new Map()
-};
-const count = (hits, id) => hits.set(id, (hits.get(id) ?? 0) + 1);
-globalThis.__act = (id) => {
-  if (!planted.on.has(id)) {
-    return false;
-  }
-  planted.hits += 1;
-  if (planted.hits > planted.limit) {
-    throw new Error('This bug ran too often');
-  }
-  return true;
-};
-globalThis.__cov = (...ids) => {
-  if (planted.on.size) {
-    return;
-  }
-  if (planted.test !== undefined && !planted.byTest.has(planted.test)) {
-    planted.byTest.set(planted.test, new Map());
-  }
-  const hits =
-    planted.test === undefined
-      ? planted.loading
-      : planted.byTest.get(planted.test);
-  for (const id of ids) {
-    count(hits, id);
-  }
-};
+const bugs = createBugs();
 let running;
 /** What `fc.configureGlobal` was given. */
 const shared = {};
@@ -114,6 +83,7 @@ const modules = createModules({
     'fast-check': createProperties({
       blood: built.blood,
       shared,
+      casesOf: bugs.casesOf,
       explore: () => details,
       shrinks: () => details && !running?.failing
     })
@@ -144,6 +114,8 @@ for (const kind of ['uncaughtException', 'unhandledRejection']) {
   process.on(kind, (error) => runner.interrupt(error));
 }
 
+/** Whether the last run did not end in time. */
+let isHung = false;
 const soon = (work) =>
   Promise.race([
     work.then(
@@ -151,7 +123,7 @@ const soon = (work) =>
       () => true
     ),
     new Promise((done) => {
-      realSetTimeout(done, CLOSE_MS, false);
+      realSetTimeout(done, isHung ? HUNG_CLOSE_MS : CLOSE_MS, false);
     })
   ]);
 
@@ -221,12 +193,6 @@ function restoreEnvironment() {
   }
 }
 
-function activate({ on, hitLimit }) {
-  planted.on = new Set(on);
-  planted.hits = 0;
-  planted.limit = hitLimit || Infinity;
-}
-
 const EMPTY = {
   crashed: '',
   worn: false,
@@ -235,6 +201,7 @@ const EMPTY = {
   name: '',
   message: '',
   hits: 0,
+  like: [],
   us: 0,
   expired: false,
   rss: 0,
@@ -270,7 +237,7 @@ const outcome = (failure, extra) => ({
     0,
     details ? 4000 : 300
   ),
-  hits: planted.hits,
+  ...bugs.outcome(),
   ...extra
 });
 
@@ -286,10 +253,8 @@ const commands = {
       loader.forget(join(root, file));
     }
     file = command.file;
-    activate(command);
-    planted.test = undefined;
-    planted.loading = new Map();
-    planted.byTest = new Map();
+    bugs.load(file);
+    bugs.activate(command);
     traced?.start();
     const spot = spots.find((one) => one.file === file);
     const { suite: collected, globals } = suites.createCollector(
@@ -336,7 +301,7 @@ const commands = {
   },
 
   async run(command) {
-    activate(command);
+    bugs.activate(command);
     const wanted = command.tests.length ? new Set(command.tests) : undefined;
     const limit = { at: now() + command.limitMs, expired: false };
     const ended = [];
@@ -356,12 +321,10 @@ const commands = {
             return open;
           }
         : undefined,
-      hook: () => {
-        planted.test = HOOK;
-      },
+      hook: () => bugs.enter(bugs.HOOK),
       start: (test) => {
         running = test;
-        planted.test = test.index;
+        bugs.enter(test.index);
         if (command.report) {
           write(`>${test.index}`);
         }
@@ -371,11 +334,13 @@ const commands = {
         if (!command.report) {
           return;
         }
+        const us = micros(startedTest);
+        bugs.took(test.index, us);
         write('>');
         ended.push({
           index: test.index,
           how: left ? 'Left' : failed ? 'Failed' : 'Passed',
-          us: micros(startedTest),
+          us,
           message: failed ? readable(failed.error) : ''
         });
       },
@@ -386,44 +351,16 @@ const commands = {
       }
     });
     builtIns?.reset();
+    isHung = limit.expired || Boolean(failure && limit.stuck);
     return outcome(failure, {
       us: micros(started),
-      expired: limit.expired || Boolean(failure && limit.stuck),
+      expired: isHung,
       ended,
       problems
     });
   },
 
-  coverage() {
-    const mutants = new Map();
-    const entry = (id) => {
-      if (!mutants.has(id)) {
-        mutants.set(id, {
-          id,
-          hits: 0,
-          loading: false,
-          hooked: false,
-          tests: []
-        });
-      }
-      return mutants.get(id);
-    };
-    for (const [id, hits] of planted.loading) {
-      Object.assign(entry(id), { loading: true, hits });
-    }
-    for (const [test, counts] of planted.byTest) {
-      for (const [id, hits] of counts) {
-        const mutant = entry(id);
-        mutant.hits += hits;
-        if (test === HOOK) {
-          mutant.hooked = true;
-        } else {
-          mutant.tests.push(test);
-        }
-      }
-    }
-    return { mutants: [...mutants.values()], ...traced?.seen() };
-  },
+  coverage: () => ({ mutants: bugs.seen(), ...traced?.seen() }),
 
   async close() {
     await closeBlocks();

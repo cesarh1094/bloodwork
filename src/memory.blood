@@ -25,6 +25,8 @@ pub struct Past {
     pub us: u64
     /// Its code runs only while the file loads, and these tests use nothing from there.
     pub idle: bool
+    /// It does its work once, while the file loads, in a statement whose functions these tests never call.
+    pub asleep: bool
     pub answer: Answer
     pub r#test: str
 }

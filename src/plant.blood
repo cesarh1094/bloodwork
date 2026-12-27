@@ -19,6 +19,17 @@ pub struct Span {
     pub end: Place
 }
 
+/// Where a bug is among the others. Each is the number of a bug.
+@derive(std.Json, Copy)
+pub struct Site {
+    /// The first of those that wait where this one does.
+    pub spot: u64
+    /// The first in the same statement at the top of the file.
+    pub part: u64
+    /// The first after this one and those inside it.
+    pub after: u64
+}
+
 @derive(std.Json)
 pub struct Bug {
     pub id: str
@@ -27,6 +38,7 @@ pub struct Bug {
     pub original: str
     pub replacement: str
     pub location: Span
+    pub site: Site
 }
 
 /// A bug waiting at the node that can hold it.
@@ -41,8 +53,12 @@ struct Work {
     /// Where each source line starts.
     starts: Vec<u64>
     next_id: u64
+    part: u64
     bugs: Vec<Bug>
+    /// The bugs that wait at each node.
     held: Map<u64, Vec<Held>>
+    /// The bugs whose code runs when this node does.
+    reached: Map<u64, Vec<u64>>
 }
 
 pub fn line_starts(source: str) -> Vec<u64> {
@@ -83,9 +99,115 @@ fn holder(t: bloodwork.tree.Tree, n: u64) -> u64 {
     at
 }
 
+/// Whether this code, run once more, does the same and changes nothing. `asks` gets what only the run can tell: that a value is no object, or that a property is plain data.
+fn is_quiet(t: bloodwork.tree.Tree, n: u64, mut asks: Vec<str>) -> bool {
+    let kids = t.kids(n)
+    match t.nodes[n].kind {
+        .Name | .Bool | .Text | .Regex => true
+        .List => !t.text(n).contains("...") && all_quiet(t, kids, mut asks)
+        .Call => is_known_call(t, n, mut asks)
+        .Plain => t.text(n) != "super"
+        .Wrap => t.source.byte(t.nodes[n].start) == '(' && all_quiet(t, kids, mut asks)
+        .Logical | .Choice => all_quiet(t, kids, mut asks)
+        .Unary => {
+            if t.mark(n) == "delete" || !all_quiet(t, kids, mut asks) { return false }
+            if bloodwork.tokens.among(t.mark(n), ["-", "+", "~"]) { ask_plain(t, kids[0], mut asks) }
+            true
+        }
+        .Binary => {
+            if bloodwork.tokens.among(t.mark(n), ["in", "instanceof"]) || !all_quiet(t, kids, mut asks) { return false }
+            if !bloodwork.tokens.among(t.mark(n), ["===", "!=="]) { for k in kids { ask_plain(t, k, mut asks) } }
+            true
+        }
+        .Member => is_path(t, n, mut asks)
+        _ => false
+    }
+}
+
+fn all_quiet(t: bloodwork.tree.Tree, kids: Vec<u64>, mut asks: Vec<str>) -> bool { kids.all({ k => is_quiet(t, k, mut asks) }) }
+
+/// Methods of text that only make a new value.
+const OF_TEXT: [str; 14] = ["charAt", "endsWith", "includes", "indexOf", "padStart", "replace", "slice", "startsWith", "substring", "toLowerCase", "toUpperCase", "trim", "trimEnd", "trimStart"]
+
+/// A call to one of these, or to `Number`, `String`, `Boolean` or `Array.isArray`. `asks` gets whether they are the built-in ones.
+fn is_known_call(t: bloodwork.tree.Tree, n: u64, mut asks: Vec<str>) -> bool {
+    let callee = t.kid(n, .Callee) ?? return false
+    let given = [k for k in t.kids(n) if k != callee]
+    if t.nodes[n].mark_end > t.nodes[n].mark_start || given.any({ k => !(t.nodes[k].role is .Argument) }) || t.text(n).contains("...") || !all_quiet(t, given, mut asks) { return false }
+    let name = t.text(callee)
+    if bloodwork.tokens.among(name, ["Array.isArray", "Boolean", "Number", "String"]) {
+        asks.push("[()=>$name,()=>0,0]")
+        if name == "Number" || name == "String" { for k in given { ask_plain(t, k, mut asks) } }
+        return true
+    }
+    if !(t.nodes[callee].kind is .Member) || t.nodes[callee].flag || t.nodes[callee].mark_end > t.nodes[callee].mark_start { return false }
+    let property = t.kid(callee, .Property) ?? return false
+    let object = t.kid(callee, .Object) ?? return false
+    if !bloodwork.tokens.among(t.text(property), OF_TEXT) || !is_quiet(t, object, mut asks) { return false }
+    ask_text(t, object, t.text(property), mut asks)
+    for k in given { ask_plain(t, k, mut asks) }
+    true
+}
+
+/// Asks that this value is text, or a list that `includes` can search, whichever way its code goes.
+fn ask_text(t: bloodwork.tree.Tree, n: u64, method: str, mut asks: Vec<str>) {
+    let kids = t.kids(n)
+    match t.nodes[n].kind {
+        .Wrap | .Logical => { for k in kids { ask_text(t, k, method, mut asks) } }
+        .Choice => { for k in kids { if !(t.nodes[k].role is .Check) { ask_text(t, k, method, mut asks) } } }
+        _ => asks.push("[()=>${t.text(n)},()=>\"$method\",1]")
+    }
+}
+
+/// `a.b[c].d`, where no bug can change which properties are read.
+fn is_path(t: bloodwork.tree.Tree, n: u64, mut asks: Vec<str>) -> bool {
+    let node = t.nodes[n]
+    if node.kind is .Name || (node.kind is .Plain && t.text(n) != "super") { return true }
+    if !(node.kind is .Member) { return false }
+    let property = t.kid(n, .Property) ?? return false
+    let object = t.kid(n, .Object) ?? return false
+    if t.source.byte(t.nodes[property].start) == '#' || !is_path(t, object, mut asks) || (node.flag && !is_path(t, property, mut asks)) { return false }
+    asks.push("[()=>${t.text(object)},()=>${if node.flag { t.text(property) } else { "\"${t.text(property)}\"" }}]")
+    true
+}
+
+/// Asks that this value is no object, whichever way its code goes. An object can run code when it becomes a number or text.
+fn ask_plain(t: bloodwork.tree.Tree, n: u64, mut asks: Vec<str>) {
+    let kids = t.kids(n)
+    match t.nodes[n].kind {
+        .Name | .Plain | .Member => asks.push("[()=>${t.text(n)}]")
+        .Wrap | .Logical => { for k in kids { ask_plain(t, k, mut asks) } }
+        .Choice => { for k in kids { if !(t.nodes[k].role is .Check) { ask_plain(t, k, mut asks) } } }
+        _ => {}
+    }
+}
+
+/// The widest quiet code around this node. A bug that waits there can be compared with the others there.
+fn widest(t: bloodwork.tree.Tree, n: u64) -> u64 {
+    let best = n
+    let at = n
+    let asks: Vec<str> = []
+    while at != bloodwork.tree.NONE && is_quiet(t, at, mut asks) {
+        if can_hold(t, at) { best = at }
+        at = t.nodes[at].parent
+    }
+    best
+}
+
+/// The condition of an `if` without `else`, when this is its block and the condition is quiet. Then an empty block does what a condition that is false does.
+fn only_check(t: bloodwork.tree.Tree, n: u64) -> Option<u64> {
+    let parent = t.nodes[n].parent
+    if !(t.nodes[n].kind is .Block) || parent == bloodwork.tree.NONE || !(t.nodes[parent].kind is .If) || t.kids(parent).len() != 2 { return .None }
+    let check = t.kid(parent, .Check) ?? return .None
+    let asks: Vec<str> = []
+    if can_hold(t, check) && is_quiet(t, check, mut asks) { .Some(check) } else { .None }
+}
+
 fn collect(t: bloodwork.tree.Tree, n: u64, mut w: Work) {
     let node = t.nodes[n]
     if node.kind is .Opaque { return }
+    if node.parent == t.root { w.part = w.next_id }
+    let own_from = w.bugs.len()
     let first = place(t.source, w.starts, node.start)
     let last = place(t.source, w.starts, node.end)
     if (!w.lines.any({ l => first.line < l.to && last.line + 1 >= l.from })) { return }
@@ -93,28 +215,35 @@ fn collect(t: bloodwork.tree.Tree, n: u64, mut w: Work) {
         for change in bloodwork.rules.changes(t, n) {
             let id = w.next_id
             w.next_id += 1
-            w.bugs.push(Bug { id: "$id", file: w.file.clone(), mutator: change.rule.clone(), original: t.text(n), replacement: change.text.clone(), location: Span { start: first, end: last } })
-            let at = holder(t, n)
+            let near = holder(t, n)
+            let ids = w.reached.remove(near) ?? []
+            ids.push(id)
+            w.reached.insert(near, move ids)
+            let check = only_check(t, n)
+            let at = check ?? widest(t, near)
             let into = t.nodes[at]
             let text = if change.loose && at != n { "(${change.text})" } else { change.text.clone() }
-            let whole = "${t.source[into.start..node.start]}$text${t.source[node.end..into.end]}"
+            let whole = if check is .None { "${t.source[into.start..node.start]}$text${t.source[node.end..into.end]}" } else { "${t.text(at)},false" }
             let list = w.held.remove(at) ?? []
             list.push(Held { id, text: whole })
+            w.bugs.push(Bug { id: "$id", file: w.file.clone(), mutator: change.rule.clone(), original: t.text(n), replacement: change.text.clone(), location: Span { start: first, end: last }, site: Site { spot: list[0].id, part: w.part, after: 0 } })
             w.held.insert(at, move list)
         }
     }
+    let mine = own_from..w.bugs.len()
     for kid in t.kids(n) { collect(t, kid, mut w) }
+    for i in mine { w.bugs[i].site.after = w.next_id }
 }
 
 /// The node's text from `from` to `to`, with the bugs inside it in place.
-fn inside(t: bloodwork.tree.Tree, n: u64, from: u64, to: u64, held: Map<u64, Vec<Held>>, mut out: std.bytes.Bytes) {
+fn inside(t: bloodwork.tree.Tree, n: u64, from: u64, to: u64, w: Work, mut out: std.bytes.Bytes) {
     let at = from
     let kid = t.nodes[n].first
     while kid != bloodwork.tree.NONE {
         let k = t.nodes[kid]
         if k.start >= from {
             out.push_str(t.source[at..k.start])
-            write(t, kid, held, mut out)
+            write(t, kid, w, mut out)
             at = k.end
         }
         kid = k.next
@@ -129,24 +258,46 @@ fn arrow_name(t: bloodwork.tree.Tree, n: u64) -> str {
     t.source[parent.mark_start..parent.mark_end].clone()
 }
 
-fn write(t: bloodwork.tree.Tree, n: u64, held: Map<u64, Vec<Held>>, mut out: std.bytes.Bytes) {
+fn listed(ids: Vec<u64>) -> str { std.text.join(["$id" for id in ids], ",") }
+
+/// Where these bugs can be compared, sees which would change this value: while no bug is on, or one of them.
+fn look(t: bloodwork.tree.Tree, n: u64, bugs: Vec<Held>, on: str) -> str {
+    let asks: Vec<str> = []
+    if t.nodes[n].kind is .Bool | .Text || !is_quiet(t, n, mut asks) { return "" }
+    let texts = std.text.join(["()=>(${bugs[i].text})" for i in 0..bugs.len()], ",")
+    "(__on===-1||$on)&&!__spent[${bugs[0].id}]&&__look([${listed([bugs[i].id for i in 0..bugs.len()])}],[${std.text.join(asks, ",")}],()=>(${t.text(n)}),[$texts],${t.nodes[n].role is .Check}),"
+}
+
+fn write(t: bloodwork.tree.Tree, n: u64, w: Work, mut out: std.bytes.Bytes) {
     let node = t.nodes[n]
-    let .Some(bugs) = held.get_view(n) else {
-        inside(t, n, node.start, node.end, held, mut out)
+    let none: Vec<Held> = []
+    let bugs = w.held.get_view(n) ?? none
+    let reached = w.reached.lookup(n) ?? []
+    if bugs.is_empty() && reached.is_empty() {
+        inside(t, n, node.start, node.end, w, mut out)
         return
     }
-    let ids = std.text.join(["${bugs[i].id}" for i in 0..bugs.len()], ",")
     if bloodwork.tree.is_expression(node.kind) {
         let name = arrow_name(t, n)
         out.push_str("(")
-        for i in 0..bugs.len() {
-            let bug = bugs[bugs.len() - 1 - i]
-            out.push_str("__act(${bug.id})?(${bug.text}):")
+        if !bugs.is_empty() {
+            let first = bugs[0].id
+            let last = bugs[bugs.len() - 1].id
+            let on = if first == last { "__on===$first" } else if last - first + 1 == bugs.len() { "__on>=$first&&__on<=$last" } else { "(${std.text.join(["__on===${bugs[i].id}" for i in 0..bugs.len()], "||")})" }
+            out.push_str(look(t, n, bugs, on))
+            let inner = [bugs[i].id for i in 0..bugs.len() if !reached.contains(bugs[i].id)]
+            if !inner.is_empty() { out.push_str("__on===-1&&__around(${listed(inner)}),") }
+            out.push_str("$on&&__act()?")
+            for i in 0..bugs.len() {
+                let bug = bugs[i]
+                out.push_str(if bug.id == last { "(${bug.text}):" } else { "__was===${bug.id}?(${bug.text}):" })
+            }
         }
-        out.push_str("(__cov($ids),")
+        if !reached.is_empty() { out.push_str("(__on===-1&&__cov(${listed(reached)}),") }
         out.push_str(if name.is_empty() { "(" } else { "(()=>{const $name=" })
-        inside(t, n, node.start, node.end, held, mut out)
-        out.push_str(if name.is_empty() { ")))" } else { ";return $name})()))" })
+        inside(t, n, node.start, node.end, w, mut out)
+        out.push_str(if name.is_empty() { "))" } else { ";return $name})())" })
+        if !reached.is_empty() { out.push_str(")") }
         return
     }
     let body_start = node.start
@@ -161,7 +312,7 @@ fn write(t: bloodwork.tree.Tree, n: u64, held: Map<u64, Vec<Held>>, mut out: std
         let check = t.nodes[n].first
         if t.nodes[check].role is .Other {
             out.push_str("case ")
-            write(t, check, held, mut out)
+            write(t, check, w, mut out)
             out.push_str(":")
         } else {
             out.push_str("default:")
@@ -169,12 +320,12 @@ fn write(t: bloodwork.tree.Tree, n: u64, held: Map<u64, Vec<Held>>, mut out: std
     }
     for i in 0..bugs.len() {
         let bug = bugs[bugs.len() - 1 - i]
-        out.push_str("if(__act(${bug.id})){")
+        out.push_str("if(__on===${bug.id}&&__act()){")
         if !(node.kind is .Case) { out.push_str(bug.text) }
         out.push_str("}else ")
     }
-    out.push_str("{__cov($ids);")
-    inside(t, n, body_start, body_end, held, mut out)
+    out.push_str("{__on===-1&&__cov(${listed(reached)});")
+    inside(t, n, body_start, body_end, w, mut out)
     out.push_str("}")
     if node.kind is .Block { out.push_str("}") }
 }
@@ -187,10 +338,10 @@ pub struct Planted {
 /// Plants every bug in the chosen parts. The code picks one while it runs, so it is built only once.
 pub fn in_file(file: str, source: str, names: Vec<str>, first_id: u64) -> Planted fails { bloodwork.tokens.Refused, std.Malformed } {
     let t = bloodwork.parse.read(source)?
-    let w = Work { file: file.clone(), lines: bloodwork.targets.lines(t, names)?, starts: line_starts(source), next_id: first_id, bugs: [], held: Map.new() }
+    let w = Work { file: file.clone(), lines: bloodwork.targets.lines(t, names)?, starts: line_starts(source), next_id: first_id, part: first_id, bugs: [], held: Map.new(), reached: Map.new() }
     collect(t, t.root, mut w)
     let out = std.bytes.Bytes.with_capacity(source.len() * 4)
-    inside(t, t.root, 0, source.len(), w.held, mut out)
+    inside(t, t.root, 0, source.len(), w, mut out)
     let Work { bugs, .. } = move w
     Planted { source: out.to_str()?, bugs }
 }

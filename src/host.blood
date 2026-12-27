@@ -35,8 +35,11 @@ pub struct Command {
     pub hitLimit: u64 = 0
     pub limitMs: u64 = 600_000
     pub tests: Vec<u64> = []
+    pub cases: str = ""
     pub vendor: bool = false
     pub report: bool = false
+    /// Whether bugs are planted, so it counts which tests come to them.
+    pub cover: bool = false
 }
 
 /// A test Node found, and whether it should run.
@@ -62,10 +65,21 @@ pub struct Ended {
 pub struct Cover {
     pub id: u64
     pub hits: u64
+    /// It changes something while the file loads.
     pub loading: bool
     pub hooked: bool
+    /// Its code ran in a test or a hook.
+    pub ran: bool
+    /// Those that reach it, from the first in which it changes something.
     pub tests: Vec<u64>
+    /// The random cases of those tests that reach it, as `helper/bugs.cjs` wrote them. Empty means all.
+    pub cases: str
+    /// How long those tests, or those cases of them, take.
+    pub us: u64
 }
+
+/// Whether it changed nothing at all, so the run without bugs already was a run with this one.
+pub fn Cover.is_idle(c: Cover) -> bool { !c.loading && !c.hooked && c.tests.is_empty() }
 
 @derive(std.Json)
 pub struct Reply {
@@ -77,6 +91,8 @@ pub struct Reply {
     pub name: str
     pub message: str
     pub hits: u64
+    /// The bugs that acted just like the one that is on, since the file was loaded or that one came on.
+    pub like: Vec<u64>
     pub us: u64
     pub expired: bool
     pub rss: u64

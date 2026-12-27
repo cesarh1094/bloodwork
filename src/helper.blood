@@ -8,6 +8,226 @@ pub struct File {
 
 pub fn files() -> Vec<File> {
     [
+        File { name: "bugs.cjs", text: r####"const createWatcher = require('./watcher.cjs');
+
+const HOOK = 'hook';
+/** What `__on` holds without a bug: while it counts which tests reach which bugs, and while it does not. */
+const COUNTING = -1;
+const QUIET = -2;
+
+const hasBit = (bits, at) => (bits[at >> 3] >> (at & 7)) & 1;
+const text = (bits) => Buffer.from(bits).toString('hex');
+
+/** Switches the planted bugs on, and sees which tests, and which random cases in them, come to each. */
+module.exports = function createBugs() {
+  const watcher = createWatcher(COUNTING, () => test);
+  let file;
+  /** The test that runs, `HOOK`, or nothing while the file loads. */
+  let test;
+  /** How many properties of the test began, and the case that runs: which property, and which of its cases. */
+  let opened = 0;
+  let at;
+  let bug;
+  /** More bugs to switch on, each when the one before it did its work. */
+  let queue = [];
+  let hits = 0;
+  let limit = Infinity;
+  /** How often the code of each bug ran since `settle`. */
+  let recent = new Map();
+  let around = new Map();
+  let reached = new Map();
+  /** How many cases each property of each test has, and how long each test took. */
+  let sizes = new Map();
+  let times = new Map();
+  /** The cases that reach the bug that is tried, for each property of each test. Without them, all run. */
+  let chosen;
+  /** The case on which a bug was caught last. To see whether it fails again, no other needs to run. */
+  let last;
+  let isAgain = false;
+
+  const count = (counts, ids) => {
+    for (const id of ids) {
+      counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+  };
+  globalThis.__on = QUIET;
+  /** Called where the bug that is on waits. `__was` is that bug. */
+  globalThis.__act = () => {
+    globalThis.__was = globalThis.__on;
+    globalThis.__on = queue.shift() ?? globalThis.__on;
+    hits += 1;
+    if (hits > limit) {
+      throw new Error('This bug ran too often');
+    }
+    return true;
+  };
+  globalThis.__cov = (...ids) => count(recent, ids);
+  /** The code around these bugs ran, whether or not it came to them. */
+  globalThis.__around = (...ids) => count(around, ids);
+
+  const entry = (id) => {
+    if (!reached.has(id)) {
+      reached.set(id, { hits: 0, isLoading: false, isHooked: false, tests: new Map() });
+    }
+    return reached.get(id);
+  };
+  /** Writes down what ran until now, before something else begins. */
+  const settle = () => {
+    if (!recent.size) {
+      return;
+    }
+    for (const [id, times] of recent) {
+      const one = entry(id);
+      one.hits += times;
+      if (test === undefined) {
+        one.isLoading = true;
+      } else if (test === HOOK) {
+        one.isHooked = true;
+      } else if (at === undefined) {
+        one.tests.set(test, undefined);
+      } else if (!one.tests.has(test) || one.tests.get(test)) {
+        const cases = one.tests.get(test) ?? {};
+        const { nth, index } = at;
+        cases[nth] ??= new Uint8Array(Math.ceil(sizes.get(test)[nth] / 8));
+        cases[nth][index >> 3] |= 1 << (index & 7);
+        one.tests.set(test, cases);
+      }
+    }
+    recent = new Map();
+  };
+
+  /** How much of a test these cases are. */
+  const share = (index, cases) => {
+    if (!cases) {
+      return 1;
+    }
+    const all = Object.values(sizes.get(index)).reduce((sum, size) => sum + size, 0);
+    let some = 0;
+    for (const bits of Object.values(cases)) {
+      for (let i = 0; i < bits.length * 8; i += 1) {
+        some += hasBit(bits, i);
+      }
+    }
+    return some / all;
+  };
+
+  const describe = ([id, { hits: own, isLoading, isHooked, tests }]) => {
+    const found = {
+      id,
+      hits: own + (around.get(id) ?? 0),
+      loading: isLoading && watcher.changed(id, undefined),
+      hooked: isHooked && watcher.changed(id),
+      ran: isHooked || tests.size > 0,
+      tests: [],
+      cases: '',
+      us: 0
+    };
+    if (!watcher.changed(id)) {
+      return found;
+    }
+    // Up to the first test in which it changes something, the run without bugs was a run with this one.
+    const all = [...tests.keys()];
+    const first = all.findIndex((index) => watcher.changed(id, index));
+    found.tests = found.loading || found.hooked ? all : all.slice(Math.max(first, 0));
+    const cases = {};
+    for (const index of found.tests) {
+      const part = share(index, tests.get(index));
+      found.us += Math.ceil(part * (times.get(index) ?? 0));
+      if (part < 1) {
+        cases[index] = Object.fromEntries(
+          Object.entries(tests.get(index)).map(([key, bits]) => [key, text(bits)])
+        );
+      }
+    }
+    if (!found.loading && !found.hooked && Object.keys(cases).length) {
+      found.cases = JSON.stringify(cases);
+    }
+    return found;
+  };
+
+  return {
+    HOOK,
+    load(path) {
+      file = path;
+      test = undefined;
+      at = undefined;
+      recent = new Map();
+      around = new Map();
+      reached = new Map();
+      sizes = new Map();
+      times = new Map();
+      watcher.forget();
+    },
+    /** Several bugs at once are only for while a file loads, in the order in which it comes to them. */
+    activate({ op, on: [next, ...others], hitLimit, cover, tests, cases }) {
+      const isOver = others.length > 0 && op === 'run';
+      const now = isOver ? QUIET : next ?? (cover ? COUNTING : QUIET);
+      queue = isOver ? [] : others;
+      if (now !== globalThis.__on) {
+        watcher.forget();
+      }
+      globalThis.__on = now;
+      bug = next;
+      hits = 0;
+      limit = hitLimit || Infinity;
+      chosen = cases ? JSON.parse(cases) : undefined;
+      isAgain =
+        last?.file === file &&
+        tests.length === 1 &&
+        tests[0] === last.test &&
+        (bug ?? last.bug) === last.bug;
+    },
+    enter(next) {
+      settle();
+      test = next;
+      opened = 0;
+      at = undefined;
+    },
+    took(index, us) {
+      times.set(index, us);
+    },
+    outcome: () => ({ hits, like: watcher.like() }),
+    seen() {
+      settle();
+      return [...reached].map(describe);
+    },
+    /** For a property with this many cases: which of them must run, and what they come to. Nothing without planted bugs: then all run. */
+    casesOf(size) {
+      if (globalThis.__on === QUIET && !chosen && !isAgain) {
+        return undefined;
+      }
+      opened += 1;
+      const nth = opened;
+      sizes.set(test, { ...sizes.get(test), [nth]: size });
+      const own = chosen?.[test];
+      const bits = own?.[nth] && Buffer.from(own[nth], 'hex');
+      return {
+        /** Says whether this case must run. What runs from now on belongs to it. */
+        begin(index) {
+          const isWanted =
+            isAgain && nth === last.nth ? index === last.index : !own || Boolean(bits && hasBit(bits, index));
+          if (isWanted) {
+            settle();
+            at = { nth, index };
+          }
+          return isWanted;
+        },
+        end() {
+          settle();
+          at = undefined;
+        },
+        failed(index) {
+          settle();
+          at = undefined;
+          if (bug !== undefined) {
+            last = { file, bug, test, nth, index };
+          }
+        }
+      };
+    }
+  };
+};
+"#### },
         File { name: "chai.cjs", text: r####"/** Checks that read like a sentence: `expect(a).to.deep.equal(b)`. Vitest takes them from Chai. */
 const FILLERS =
   'to be been is and has have with that which at of same but does still also';
@@ -1580,14 +1800,16 @@ const watch = require('./globals.cjs');
 const createLoader = require('./load.cjs');
 const createModules = require('./modules.cjs');
 const guardNetwork = require('./network.cjs');
+const createBugs = require('./bugs.cjs');
 const createProperties = require('./properties.cjs');
 const suites = require('./suite.cjs');
 const trace = require('./trace.cjs');
 const { ENV, createVitest, isVitestProject } = require('./vitest.cjs');
 
 const { now, fullName } = suites;
-const HOOK = 'hook';
 const CLOSE_MS = 5000;
+/** A test that hung often keeps what the cleanup waits for. */
+const HUNG_CLOSE_MS = 1000;
 const root = process.cwd();
 const { settings, details, name, spots, remember, ...built } = JSON.parse(
   fs.readFileSync(process.argv[2], 'utf8')
@@ -1629,40 +1851,7 @@ function write(line) {
 
 const send = (message) => write(`@${stringify(message)}`);
 
-const planted = {
-  on: new Set(),
-  hits: 0,
-  limit: Infinity,
-  test: undefined,
-  loading: new Map(),
-  byTest: new Map()
-};
-const count = (hits, id) => hits.set(id, (hits.get(id) ?? 0) + 1);
-globalThis.__act = (id) => {
-  if (!planted.on.has(id)) {
-    return false;
-  }
-  planted.hits += 1;
-  if (planted.hits > planted.limit) {
-    throw new Error('This bug ran too often');
-  }
-  return true;
-};
-globalThis.__cov = (...ids) => {
-  if (planted.on.size) {
-    return;
-  }
-  if (planted.test !== undefined && !planted.byTest.has(planted.test)) {
-    planted.byTest.set(planted.test, new Map());
-  }
-  const hits =
-    planted.test === undefined
-      ? planted.loading
-      : planted.byTest.get(planted.test);
-  for (const id of ids) {
-    count(hits, id);
-  }
-};
+const bugs = createBugs();
 let running;
 /** What `fc.configureGlobal` was given. */
 const shared = {};
@@ -1685,6 +1874,7 @@ const modules = createModules({
     'fast-check': createProperties({
       blood: built.blood,
       shared,
+      casesOf: bugs.casesOf,
       explore: () => details,
       shrinks: () => details && !running?.failing
     })
@@ -1715,6 +1905,8 @@ for (const kind of ['uncaughtException', 'unhandledRejection']) {
   process.on(kind, (error) => runner.interrupt(error));
 }
 
+/** Whether the last run did not end in time. */
+let isHung = false;
 const soon = (work) =>
   Promise.race([
     work.then(
@@ -1722,7 +1914,7 @@ const soon = (work) =>
       () => true
     ),
     new Promise((done) => {
-      realSetTimeout(done, CLOSE_MS, false);
+      realSetTimeout(done, isHung ? HUNG_CLOSE_MS : CLOSE_MS, false);
     })
   ]);
 
@@ -1792,12 +1984,6 @@ function restoreEnvironment() {
   }
 }
 
-function activate({ on, hitLimit }) {
-  planted.on = new Set(on);
-  planted.hits = 0;
-  planted.limit = hitLimit || Infinity;
-}
-
 const EMPTY = {
   crashed: '',
   worn: false,
@@ -1806,6 +1992,7 @@ const EMPTY = {
   name: '',
   message: '',
   hits: 0,
+  like: [],
   us: 0,
   expired: false,
   rss: 0,
@@ -1841,7 +2028,7 @@ const outcome = (failure, extra) => ({
     0,
     details ? 4000 : 300
   ),
-  hits: planted.hits,
+  ...bugs.outcome(),
   ...extra
 });
 
@@ -1857,10 +2044,8 @@ const commands = {
       loader.forget(join(root, file));
     }
     file = command.file;
-    activate(command);
-    planted.test = undefined;
-    planted.loading = new Map();
-    planted.byTest = new Map();
+    bugs.load(file);
+    bugs.activate(command);
     traced?.start();
     const spot = spots.find((one) => one.file === file);
     const { suite: collected, globals } = suites.createCollector(
@@ -1907,7 +2092,7 @@ const commands = {
   },
 
   async run(command) {
-    activate(command);
+    bugs.activate(command);
     const wanted = command.tests.length ? new Set(command.tests) : undefined;
     const limit = { at: now() + command.limitMs, expired: false };
     const ended = [];
@@ -1927,12 +2112,10 @@ const commands = {
             return open;
           }
         : undefined,
-      hook: () => {
-        planted.test = HOOK;
-      },
+      hook: () => bugs.enter(bugs.HOOK),
       start: (test) => {
         running = test;
-        planted.test = test.index;
+        bugs.enter(test.index);
         if (command.report) {
           write(`>${test.index}`);
         }
@@ -1942,11 +2125,13 @@ const commands = {
         if (!command.report) {
           return;
         }
+        const us = micros(startedTest);
+        bugs.took(test.index, us);
         write('>');
         ended.push({
           index: test.index,
           how: left ? 'Left' : failed ? 'Failed' : 'Passed',
-          us: micros(startedTest),
+          us,
           message: failed ? readable(failed.error) : ''
         });
       },
@@ -1957,44 +2142,16 @@ const commands = {
       }
     });
     builtIns?.reset();
+    isHung = limit.expired || Boolean(failure && limit.stuck);
     return outcome(failure, {
       us: micros(started),
-      expired: limit.expired || Boolean(failure && limit.stuck),
+      expired: isHung,
       ended,
       problems
     });
   },
 
-  coverage() {
-    const mutants = new Map();
-    const entry = (id) => {
-      if (!mutants.has(id)) {
-        mutants.set(id, {
-          id,
-          hits: 0,
-          loading: false,
-          hooked: false,
-          tests: []
-        });
-      }
-      return mutants.get(id);
-    };
-    for (const [id, hits] of planted.loading) {
-      Object.assign(entry(id), { loading: true, hits });
-    }
-    for (const [test, counts] of planted.byTest) {
-      for (const [id, hits] of counts) {
-        const mutant = entry(id);
-        mutant.hits += hits;
-        if (test === HOOK) {
-          mutant.hooked = true;
-        } else {
-          mutant.tests.push(test);
-        }
-      }
-    }
-    return { mutants: [...mutants.values()], ...traced?.seen() };
-  },
+  coverage: () => ({ mutants: bugs.seen(), ...traced?.seen() }),
 
   async close() {
     await closeBlocks();
@@ -3437,7 +3594,7 @@ const generators = {
 };
 
 /** Stands in for `fast-check`. Blood makes the cases and shrinks the failures. */
-module.exports = function createProperties({ blood, shared, shrinks, explore }) {
+module.exports = function createProperties({ blood, shared, shrinks, explore, casesOf }) {
   const made = new Map();
 
   const ask = (verb, request) => {
@@ -3490,19 +3647,30 @@ module.exports = function createProperties({ blood, shared, shrinks, explore }) 
       numRuns = 100,
       examples = []
     } = { ...shared, ...given };
+    const cases = casesOf(examples.length + numRuns);
     for (const [index, example] of examples.entries()) {
+      if (cases && !cases.begin(index)) {
+        continue;
+      }
       const error = yield example;
       if (error) {
+        cases?.failed(index);
         throw describe(error, index, example, wanted);
       }
     }
     const shape = JSON.stringify(parts.shape);
     const seed = wanted >>> 0;
     const from = new Drawn(casesFor(shape, seed, numRuns));
+    const skip = cases && skipper(parts.shape);
     for (let index = 0; index < numRuns; index += 1) {
+      if (cases && !cases.begin(examples.length + index)) {
+        skip(from, 1);
+        continue;
+      }
       const { at } = from;
       let error = yield parts.read(from);
       if (error) {
+        cases?.failed(examples.length + index);
         from.at = at;
         let args = parts.read(from);
         let verdicts = '';
@@ -3525,6 +3693,7 @@ module.exports = function createProperties({ blood, shared, shrinks, explore }) 
         throw describe(error, index, args, seed);
       }
     }
+    cases?.end();
   }
 
   const fitting = (build) => {
@@ -6369,6 +6538,121 @@ function createVitest({ root, suite, fileName, options }) {
 }
 
 module.exports = { ENV, createVitest, environment, isVitestProject };
+"#### },
+        File { name: "watcher.cjs", text: r####"const { isProxy } = require('node:util').types;
+
+const isPlain = (value) =>
+  value === null || (typeof value !== 'object' && typeof value !== 'function');
+
+/** Whether reading this property runs no code of the project. */
+function isData(of, key) {
+  if (of === null || of === undefined) {
+    return true;
+  }
+  if (!isPlain(key)) {
+    return false;
+  }
+  for (let at = Object(of); at; at = Object.getPrototypeOf(at)) {
+    if (isProxy(at)) {
+      return false;
+    }
+    const found = Object.getOwnPropertyDescriptor(at, key);
+    if (found) {
+      return !found.get;
+    }
+  }
+  return true;
+}
+
+const KNOWN = new Set([Array.isArray, Boolean, Number, String]);
+const ofText = { ...Object.getOwnPropertyDescriptors(String.prototype) };
+const { indexOf, includes } = Array.prototype;
+const { isArray } = Array;
+
+/** Whether this method of this value is the built-in one. */
+function isBuiltIn(of, name) {
+  if (typeof of === 'string') {
+    return String.prototype[name] === ofText[name].value;
+  }
+  return (
+    isArray(of) &&
+    !isProxy(of) &&
+    ((name === 'includes' && of.includes === includes) ||
+      (name === 'indexOf' && of.indexOf === indexOf))
+  );
+}
+
+function isSafe([of, key, isMethod]) {
+  try {
+    if (isMethod !== undefined) {
+      return isMethod ? isBuiltIn(of(), key()) : KNOWN.has(of());
+    }
+    return key ? isData(of(), key()) : isPlain(of());
+  } catch {
+    // The code itself would stop there too, before it reads or turns into text what was asked about.
+    return true;
+  }
+}
+
+/**
+ * Sees which bugs would give the same value as the code that runs, every time it runs.
+ * While no bug is on, those change nothing. While one is on, those act just like it.
+ */
+module.exports = function createWatcher(counting, currentTest) {
+  const spent = new Uint8Array(1 << 20);
+  let isSpent = [];
+  let seen = new Set();
+  /** The test in which each bug first gave another value. */
+  let unlike = new Map();
+
+  globalThis.__spent = spent;
+  globalThis.__look = (ids, asks, real, bugs, isCheck) => {
+    const on = globalThis.__on;
+    const runs = on === counting ? real : bugs[ids.indexOf(on)];
+    const left = ids.filter((id) => id !== on && !unlike.has(id));
+    let count = left.length;
+    let value;
+    let isKnown = count > 0 && asks.every(isSafe);
+    try {
+      value = isKnown && runs();
+    } catch {
+      isKnown = false;
+    }
+    for (const id of left) {
+      seen.add(id);
+      try {
+        const other = isKnown && bugs[ids.indexOf(id)]();
+        if (isKnown && (isCheck ? !value === !other : Object.is(value, other))) {
+          continue;
+        }
+      } catch {
+        // It would have thrown, so it changes something.
+      }
+      unlike.set(id, currentTest());
+      count -= 1;
+    }
+    if (!count) {
+      spent[ids[0]] = 1;
+      isSpent.push(ids[0]);
+    }
+  };
+
+  return {
+    forget() {
+      for (const spot of isSpent) {
+        spent[spot] = 0;
+      }
+      isSpent = [];
+      seen = new Set();
+      unlike = new Map();
+    },
+    /** Whether this bug first changed something in this test, or without one while the file loaded. Nobody knows about those never seen. */
+    changed: (id, ...test) =>
+      !seen.has(id) || (unlike.has(id) && (!test.length || unlike.get(id) === test[0])),
+    /** The bugs that acted just like the one that is on. */
+    like: () => (globalThis.__on < 0 ? [] : [...seen].filter((id) => !unlike.has(id)))
+  };
+};
 "#### },
     ]
 }

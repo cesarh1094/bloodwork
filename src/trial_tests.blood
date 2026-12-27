@@ -23,6 +23,10 @@ struct Pretend {
     other: bool
     /// Its tests ran since it was loaded.
     used: bool
+    /// They ran without the bug since then.
+    plain: bool
+    /// Its code remembers what it did without the bug, and that hides the bug.
+    remembers: bool
     /// They passed once more after that.
     proven: bool
     /// It is loaded again before the next run.
@@ -46,6 +50,7 @@ fn Pretend.run(mut p: Pretend, on: Vec<u64>, clean: bool, short: bool) -> bloodw
     let slips = p.slip is .Some(0)
     p.slip = if p.slip is .Some(n) && n > 0 { .Some(n - 1) } else { .None }
     p.used = true
+    p.plain = p.plain || on.is_empty()
     let worn = p.left == 0
     p.left = p.left - std.num.min(p.left, 1)
     if slips || worn || !clean { return failed(p, slips && p.slow) }
@@ -71,16 +76,20 @@ layer bloodwork.runs.Runs.Pretended(move p: Pretend): bloodwork.runs.Runs {
     }
     fn open(c: bloodwork.runs.Case) -> bloodwork.runs.Opened {
         held.with { mut p =>
-            if p.other || p.stale || p.new_process { p.used = false }
+            if p.other || p.stale || p.new_process || (c.anew && p.used) {
+                p.used = false
+                p.plain = false
+            }
             p.other = false
             p.stale = false
-            if p.proven { .Proven } else if p.used { .InDoubt } else { .Fresh }
+            if !p.used { .Fresh } else if p.proven { .Proven } else { .InDoubt }
         }
     }
     fn again(c: bloodwork.runs.Case, on: Vec<u64>, tests: Vec<u64>) -> bloodwork.runs.Outcome {
         held.with { mut p =>
             if p.other { return .Passed(1) }
             let was_used = p.used
+            if p.remembers && p.plain && !on.is_empty() { return .Passed(1) }
             let outcome = p.run(on, p.repeats || !p.used, c.short)
             p.proven = p.proven || (was_used && outcome is .Passed(_))
             outcome
@@ -92,6 +101,7 @@ layer bloodwork.runs.Runs.Pretended(move p: Pretend): bloodwork.runs.Runs {
             if p.new_process || c.clean is .Process { p.left = p.lasts }
             p.new_process = false
             p.stale = true
+            p.plain = false
             p.run(on, clean, c.short)
         }
     }
@@ -101,15 +111,17 @@ layer bloodwork.runs.Runs.Pretended(move p: Pretend): bloodwork.runs.Runs {
             p.new_process = p.new_process || what == .Process
         }
     }
+    fn alike() -> Vec<u64> { [] }
 }
 
 fn invented(mut t: std.Tape, slip: Option<u64>, lasts: u64) -> Pretend {
+    let used = t.bool()
     let effect: Effect = match t.pick(3) { 0 => .Passes, 1 => .Fails, _ => .Hangs }
-    Pretend { effect, needs_clean: t.pick(4), repeats: t.bool(), outside: t.bool(), slip, slow: t.bool(), lasts, left: lasts, other: t.bool(), used: t.bool(), proven: false, stale: t.bool(), new_process: false, waits: .None }
+    Pretend { effect, needs_clean: t.pick(4), repeats: t.bool(), outside: t.bool(), slip, slow: t.bool(), lasts, left: lasts, other: t.bool(), used, plain: used, remembers: t.bool(), proven: false, stale: t.bool(), new_process: false, waits: .None }
 }
 
 fn case_for(mut t: std.Tape) -> bloodwork.runs.Case {
-    bloodwork.runs.Case { file: 0, path: "a.test.ts", bug: 7, tests: [0, 1], lead: if t.bool() { [0] } else { [] }, hits: 1, reloads: t.bool(), run_us: 1, load_us: 1, keep: t.bool(), clean: .Unchecked, reuse: .InPlace, short: false }
+    bloodwork.runs.Case { file: 0, path: "a.test.ts", bug: 7, tests: [0, 1], cases: "", lead: if t.bool() { [0] } else { [] }, hits: 1, reloads: t.bool(), run_us: 1, load_us: 1, keep: t.bool(), clean: .Unchecked, reuse: .InPlace, short: false, anew: t.bool() }
 }
 
 test "a bug gets the verdict it deserves, however hard its test file is to run twice" (seed: u64) {
