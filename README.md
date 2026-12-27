@@ -145,6 +145,12 @@ Tests are JavaScript, so something has to run them: a small helper (`helper/*.cj
 
 Every process may use 1.5 GB of memory at first. A test file that needs more gets it: it runs again without that limit.
 
+### Big index files
+
+An `index.ts` often passes on names from hundreds of files. With `"sideEffects": false` in your `package.json`, a test that imports one name from it loads one file, not all of them. That line says no file does something just by loading, and bundlers follow the same rule. Without it, everything loads.
+
+`export *` and `import * as all` still load everything.
+
 ### What it remembers
 
 A test file keeps its answers while all of this is the same: the test, the code it uses by name, the files and environment variables it read, your settings, the lock file, bloodwork and Node. A test file that starts another program is always tried again.
