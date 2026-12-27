@@ -96,7 +96,7 @@ No such config, or want something else here? Use `bloodwork.json`. What it says 
 | `setup` | Files to load before each test file. |
 | `mutate` | Where to plant bugs: files, folders, or `file.ts#name`. Default: all your tests import. |
 | `runtime` | What runs your tests: `"node"`, `"bun"` or `"deno"`. Default: `"node"`. |
-| `workers` | How many processes to use. Default: fits your machine, 8 at most. |
+| `workers` | How many processes to use. Default: one for each processor, 8 at most. |
 | `network` | Hosts the tests may reach. This machine is always allowed; `"*"` allows all. Other hosts are blocked. |
 | `replace` | Packages to swap for your own file: `{ "stripe": "test/stripe.ts" }`. |
 | `keepLoaded` | Slow files to load once per process instead of once per test file. |
@@ -130,7 +130,7 @@ for m in report.mutants { if m.verdict is .Missed { std.sys.Stdio.eprintln("${m.
 | `bloodwork.mutate(options)` | `MutationReport`: every bug and its verdict |
 | `bloodwork.javascript(source)` | TypeScript turned into CommonJS, line for line |
 | `bloodwork.plant.in_file(..)` | One source with all its bugs planted |
-| `bloodwork.shape.cases(..)` | Random values of a shape, and `smaller` to shrink a failing one |
+| `bloodwork.shape.cases(..)` | Random values of a shape as bytes, and `smaller` to shrink a failing one |
 
 ## How it works
 

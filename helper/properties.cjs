@@ -1,6 +1,6 @@
 const { spawnSync } = require('node:child_process');
 const { inspect } = require('node:util');
-const { WORDS, draw, scramble } = require('./draw.cjs');
+const { WORDS, Drawn, Words, scramble, skipper } = require('./draw.cjs');
 const strict = require('./strict.cjs');
 
 /** Taken now, so `trace.cjs` sees only what the tests ask for. */
@@ -11,54 +11,59 @@ const SHRINK_TRIES = 256;
 const SPARES = 24;
 /** More cases than this are made again when they are needed again. */
 const MOST_KEPT = 10_000;
-const NEWLINE = 10;
-const CHUNK = 65_536;
 const SKIPPED = new Error('This case does not count');
 const UNFIT = new Error(`A filter refused ${SPARES} values in a row`);
 
-/** `shape` tells Blood what to draw. `build` turns the drawn value into the test's own. */
+/** `shape` tells Blood what to draw. `read` turns what Blood drew into the test's own value. */
 const methods = Object.assign(Object.create(strict('arbitrary.')), {
   noShrink() {
     return this;
   }
 });
-const arbitrary = (shape, build) => ({
+const arbitrary = (shape, read) => ({
   __proto__: methods,
   shape,
-  build,
-  map: (change) => arbitrary(shape, (raw) => change(build(raw))),
+  read,
+  map: (change) => arbitrary(shape, (from) => change(read(from))),
   chain: (change) =>
-    all([{ shape, build }, words()]).map(([value, drawn]) => {
-      const next = change(value);
-      return next.build(draw(next.shape, drawn));
-    }),
-  filter: (keep) =>
-    arbitrary({ kind: 'list', min: SPARES, max: SPARES, of: shape }, (raw) => {
-      for (const each of raw) {
-        const value = build(each);
+    all([{ shape, read }, words()]).map(([value, drawn]) =>
+      change(value).read(new Words(drawn))
+    ),
+  filter: (keep) => {
+    const skip = skipper(shape);
+    return arbitrary({ kind: 'list', min: SPARES, max: SPARES, of: shape }, (from) => {
+      from.whole(SPARES, SPARES);
+      for (let left = SPARES - 1; left >= 0; left -= 1) {
+        const value = read(from);
         if (keep(value)) {
+          skip(from, left);
           return value;
         }
       }
       throw UNFIT;
-    })
+    });
+  }
 });
 const whole = (min, max) =>
-  arbitrary({ kind: 'whole', min, max }, (raw) => raw);
+  arbitrary({ kind: 'whole', min, max }, (from) => from.whole(min, max));
 const all = (parts) =>
-  arbitrary({ kind: 'all', of: parts.map(({ shape }) => shape) }, (raw) =>
-    parts.map(({ build }, i) => build(raw[i]))
+  arbitrary({ kind: 'all', of: parts.map(({ shape }) => shape) }, (from) =>
+    parts.map(({ read }) => read(from))
   );
 
 const oneOf = (parts) =>
-  arbitrary(
-    { kind: 'one', of: parts.map(({ shape }) => shape) },
-    ([choice, raw]) => parts[choice].build(raw)
+  arbitrary({ kind: 'one', of: parts.map(({ shape }) => shape) }, (from) =>
+    parts[from.whole(0, parts.length - 1)].read(from)
   );
-const listOf = (of, min, max) =>
-  arbitrary({ kind: 'list', min, max, of: of.shape }, (raw) =>
-    raw.map(of.build)
-  );
+const listOf = ({ shape, read }, min, max) =>
+  arbitrary({ kind: 'list', min, max, of: shape }, (from) => {
+    const length = from.whole(min, max);
+    const list = [];
+    while (list.length < length) {
+      list.push(read(from));
+    }
+    return list;
+  });
 const SAFE = Number.MAX_SAFE_INTEGER;
 const LATEST = 8_640_000_000_000_000;
 const PRINTABLE = [32, 126];
@@ -102,21 +107,28 @@ function unique(
     typeof comparator === 'function'
       ? comparator
       : (a, b) => (comparator === 'IsStrictlyEqual' ? a === b : Object.is(a, b));
-  return all([whole(min, max), listOf(of, max + SPARES, max + SPARES)]).map(
-    ([length, values]) => {
-      const kept = [];
-      for (const value of values) {
-        const key = selector(value);
-        if (!kept.some((other) => same(selector(other), key))) {
-          kept.push(value);
-        }
+  const given = max + SPARES;
+  const skip = skipper(of.shape);
+  return arbitrary(all([whole(min, max), listOf(of, given, given)]).shape, (from) => {
+    const length = from.whole(min, max);
+    from.whole(given, given);
+    const kept = [];
+    const keys = [];
+    let left = given;
+    for (; left > 0 && kept.length < length; left -= 1) {
+      const value = of.read(from);
+      const key = selector(value);
+      if (!keys.some((other) => same(other, key))) {
+        kept.push(value);
+        keys.push(key);
       }
-      if (kept.length < min) {
-        throw UNFIT;
-      }
-      return kept.slice(0, length);
     }
-  );
+    if (kept.length < min) {
+      throw UNFIT;
+    }
+    skip(from, left);
+    return kept;
+  });
 }
 
 const WORD = 0xffffffff;
@@ -148,7 +160,7 @@ const functionOf = (of) =>
           (sum, letter) => scramble(sum + letter.codePointAt(0) + 1),
           WORDS
         );
-        known.set(key, of.build(draw(of.shape, drawn, salt)));
+        known.set(key, of.read(new Words(drawn, salt)));
       }
       return known.get(key);
     };
@@ -195,10 +207,12 @@ const generators = {
     whole(0, (typeof given === 'number' ? given : given?.max) ?? 0x7fffffff),
   func: functionOf,
   anything,
-  boolean: () => arbitrary({ kind: 'flag' }, (raw) => raw),
+  boolean: () => arbitrary({ kind: 'flag' }, (from) => from.whole(0, 1) === 1),
   constant: (value) => arbitrary({ kind: 'same' }, () => value),
   constantFrom: (...values) =>
-    arbitrary({ kind: 'pick', count: values.length }, (raw) => values[raw]),
+    arbitrary({ kind: 'pick', count: values.length }, (from) =>
+      values[from.whole(0, values.length - 1)]
+    ),
   oneof: (...parts) =>
     oneOf(
       parts.flatMap((part) => {
@@ -243,17 +257,6 @@ module.exports = function createProperties({ blood, shared, shrinks, explore }) 
     }
     return stdout;
   };
-  /** Some cases at a time, because 100,000 of them as text fill the memory. */
-  function* linesOf(bytes) {
-    for (let from = 0, to; from < bytes.length; from = to + 1) {
-      to = bytes.lastIndexOf(NEWLINE, from + CHUNK);
-      if (to < from) {
-        to = bytes.indexOf(NEWLINE, from);
-      }
-      to = to < 0 ? bytes.length : to;
-      yield* bytes.toString('latin1', from, to).split('\n');
-    }
-  }
   const casesFor = (shape, seed, count) => {
     const make = () => ask('cases', { shape, seed, count, verdicts: '' });
     if (count > MOST_KEPT) {
@@ -301,27 +304,26 @@ module.exports = function createProperties({ blood, shared, shrinks, explore }) 
     }
     const shape = JSON.stringify(parts.shape);
     const seed = wanted >>> 0;
-    let index = -1;
-    for (const line of linesOf(casesFor(shape, seed, numRuns))) {
-      index += 1;
-      let error = yield parts.build(JSON.parse(line));
+    const from = new Drawn(casesFor(shape, seed, numRuns));
+    for (let index = 0; index < numRuns; index += 1) {
+      const { at } = from;
+      let error = yield parts.read(from);
       if (error) {
-        let args = parts.build(JSON.parse(line));
+        from.at = at;
+        let args = parts.read(from);
         let verdicts = '';
         while (shrinks()) {
-          const [next] = linesOf(
-            ask('smaller', {
-              shape,
-              seed: seed + index,
-              count: SHRINK_TRIES,
-              verdicts
-            })
-          );
-          if (next.startsWith('=')) {
-            args = parts.build(JSON.parse(next.slice(1)));
+          const next = ask('smaller', {
+            shape,
+            seed: seed + index,
+            count: SHRINK_TRIES,
+            verdicts
+          });
+          if (next.at(-1) === 1) {
+            args = parts.read(new Drawn(next));
             break;
           }
-          const smaller = fitting(() => parts.build(JSON.parse(next)));
+          const smaller = fitting(() => parts.read(new Drawn(next)));
           const still = smaller && (yield smaller);
           verdicts += still ? 'F' : 'P';
           error = still ?? error;
@@ -347,8 +349,8 @@ module.exports = function createProperties({ blood, shared, shrinks, explore }) 
   const sample = (of, given) => {
     const { numRuns = 10, seed = 1 } =
       typeof given === 'number' ? { numRuns: given } : given ?? {};
-    const lines = linesOf(casesFor(JSON.stringify(of.shape), seed >>> 0, numRuns));
-    return Array.from(lines, (line) => of.build(JSON.parse(line)));
+    const from = new Drawn(casesFor(JSON.stringify(of.shape), seed >>> 0, numRuns));
+    return Array.from({ length: numRuns }, () => of.read(from));
   };
 
   const forgetShared = () => {
