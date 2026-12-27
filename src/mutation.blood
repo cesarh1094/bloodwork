@@ -137,7 +137,7 @@ pub fn all(o: bloodwork.Options) -> bloodwork.MutationReport needs { std.sys.Pro
     let started = std.sys.Clock.now()
     let w = bloodwork.workshop.open(o.settings)?
     let tests = bloodwork.imports.tests(w.settings.tests, [])?
-    let reached = w.stock(tests)?
+    let reached = w.stock(tests, true)?
     let wanted = if o.only.is_empty() { o.settings.mutate.clone() } else { o.only.clone() }
     let known_tests: Set<str> = Set.new()
     for t in tests { let _new = known_tests.insert(t.clone()) }
@@ -153,8 +153,7 @@ pub fn all(o: bloodwork.Options) -> bloodwork.MutationReport needs { std.sys.Pro
     let all_reach = w.links.reached(always).any({ f => garden.sources.contains_str(f) })
     let files = [t.clone() for t in tests if all_reach || w.links.reached([t.clone()]).any({ f => garden.sources.contains_str(f) })]
     bloodwork.suite.by_time(mut files)
-    let web = bloodwork.links.Web.new(w.project.aliases, w.links)
-    let memory = bloodwork.memory.open(w, garden, web.used(w.settings.keepLoaded).0, o.only, o.fresh)?
+    let memory = bloodwork.memory.open(w, garden, w.links.used(w.settings.keepLoaded).0, o.only, o.fresh)?
     let plan = bloodwork.plan.State.new(files, garden.mutants.len(), o.settings.keepHooks)
     let code: Vec<Vec<str>> = []
     let ways: Vec<Vec<bloodwork.links.Way>> = []
@@ -162,7 +161,7 @@ pub fn all(o: bloodwork.Options) -> bloodwork.MutationReport needs { std.sys.Pro
     for path in files {
         let starts = always.clone()
         starts.push(path.clone())
-        let (uses, how) = web.used(starts)
+        let (uses, how) = w.links.used(starts)
         for f in uses { let _new = anywhere.insert(f.clone()) }
         code.push(uses)
         ways.push(how)

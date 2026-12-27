@@ -1,0 +1,75 @@
+/// What a file takes from others, and what it gives. Read once, when the file is translated, and kept with its JavaScript.
+namespace bloodwork.face
+
+/// One name of another file. No name means everything.
+@derive(std.Json, Eq, Hash)
+pub struct Use {
+    pub path: str
+    pub name: str
+}
+
+/// Its paths are as written, `./a`, until `placed` puts the files there.
+@derive(std.Json)
+pub struct Face {
+    /// Every path in quotes, whatever it is for.
+    pub named: Vec<str>
+    pub uses: Vec<Use>
+    /// Names that come from another file as they are.
+    pub passed: Map<str, Use>
+    /// Files it passes on whole.
+    pub stars: Vec<str>
+    pub own: Vec<str>
+    /// It does nothing but pass names on.
+    pub is_index: bool
+}
+
+pub fn whole(path: str) -> Use { Use { path: path.clone(), name: "" } }
+
+/// A file that bloodwork cannot read uses all it names.
+pub fn unread(named: Vec<str>) -> Face { Face { named: named.clone(), uses: [whole(p) for p in named], passed: Map.new(), stars: [], own: [], is_index: false } }
+
+/// `kept` is what the JavaScript loads as soon as it runs. `named` are the paths `bloodwork.imports.quoted` finds.
+pub fn read(t: bloodwork.tree.Tree, kept: Vec<Use>, named: Vec<str>) -> Face {
+    let face = unread(named)
+    face.uses = kept.clone()
+    let rest = [p.clone() for p in t.erased]
+    for m in t.imports { rest.push(bloodwork.javascript.unquoted(m.from)) }
+    for e in t.exports {
+        if e.from.is_empty() {
+            for name in bloodwork.javascript.exported(t, e).items_view() { face.own.push(name.clone()) }
+            continue
+        }
+        let from = bloodwork.javascript.unquoted(e.from)
+        rest.push(from.clone())
+        if !e.star.is_empty() {
+            face.passed.insert(e.star.clone(), whole(from))
+        } else if e.kind is .Everything {
+            face.stars.push(from)
+        } else {
+            for b in e.names { face.passed.insert(b.inner.clone(), Use { path: from.clone(), name: b.outer.clone() }) }
+        }
+    }
+    face.is_index = t.kids(t.root).all({ n => t.nodes[n].kind is .Opaque }) && t.imports.is_empty() && face.own.is_empty()
+    // A path in any other place, such as `jest.mock('./a')`, may mean all of that file.
+    let count: Map<str, u64> = Map.new()
+    for path in rest { count.insert(path.clone(), (count.get(path) ?? 0) + 1) }
+    for path in named {
+        let left = count.get(path) ?? 0
+        if left == 0 { face.uses.push(whole(path)) } else { count.insert(path.clone(), left - 1) }
+    }
+    face
+}
+
+/// The same with files for paths. What is no file here goes.
+pub fn Face.placed(f: Face, files: Map<str, str>) -> Face {
+    let out = Face { named: [], uses: [], passed: Map.new(), stars: [], own: f.own.clone(), is_index: f.is_index }
+    let seen: Set<str> = Set.new()
+    for path in f.named { if files.lookup(path) is .Some(to) { if seen.insert(to.clone()) { out.named.push(to.clone()) } } }
+    for u in f.uses { if files.lookup(u.path) is .Some(to) { out.uses.push(Use { path: to, name: u.name.clone() }) } }
+    for path in f.stars { if files.lookup(path) is .Some(to) { out.stars.push(to) } }
+    for name in f.passed.keys() {
+        let .Some(u) = f.passed.get_view(name) else { continue }
+        if files.lookup(u.path) is .Some(to) { out.passed.insert(name.clone(), Use { path: to, name: u.name.clone() }) }
+    }
+    out
+}

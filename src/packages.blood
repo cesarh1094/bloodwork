@@ -1,0 +1,22 @@
+/// Which packages say `"sideEffects": false`: none of their files does anything by loading, so one may wait until its name is used.
+namespace bloodwork.packages
+
+pub struct Packages { priv quiet: Map<str, bool> }
+
+pub fn Packages.new() -> Packages { Packages { quiet: Map.new() } }
+
+fn says(folder: str) -> Option<bool> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(std.path.join(folder, "package.json")) ?? return .None
+    let all = std.json.Value.parse(text) ?? return .Some(false)
+    .Some(((all.get("sideEffects") ?? all).as_bool() ?? true) == false)
+}
+
+/// Whether the nearest `package.json` says so. helper/passes.cjs decides the same when a test runs. A file outside the project never waits.
+pub fn Packages.is_quiet(mut p: Packages, file: str) -> bool needs { std.sys.Fs } {
+    let folder = std.path.parent(file) ?? ""
+    if folder.starts_with("..") || folder.starts_with("/") { return false }
+    if p.quiet.lookup(folder) is .Some(known) { return known }
+    let found = says(folder) ?? (if folder.is_empty() { false } else { p.is_quiet(folder) })
+    p.quiet.insert(folder, found)
+    found
+}

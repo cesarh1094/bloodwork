@@ -32,6 +32,18 @@ describe('values that depend on another value', () => {
   });
 });
 
+it('a filter or a unique list leaves the next value whole', () => {
+  const odd = fc.oneof(fc.string(), fc.nat()).filter((value) => value !== '');
+  const few = fc.uniqueArray(fc.array(fc.nat({ max: 9 })), { maxLength: 3, selector: (list) => list.length });
+  fc.assert(
+    fc.property(odd, few, fc.integer({ min: -3, max: 3 }), (value, lists, next) => {
+      expect(value).not.toBe('');
+      expect(lists.flat().every((digit) => digit >= 0 && digit <= 9)).toBe(true);
+      expect(Math.abs(next)).toBeLessThanOrEqual(3);
+    })
+  );
+});
+
 it('made functions keep their answers', () => {
   fc.assert(fc.property(fc.func(fc.integer()), fc.anything(), (work, value) => Object.is(work(value), work(value))));
   const answers = fc.sample(fc.func(fc.nat(1000)), 20).map((work) => new Set([1, 2, 3].map((value) => work(value))).size);

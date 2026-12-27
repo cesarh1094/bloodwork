@@ -1,11 +1,12 @@
-/** After every change to a project, the answers bloodwork remembers and the ones it finds from scratch are the same. */
+/** After every change to a project, the answers bloodwork remembers and the ones it finds from scratch are the same. `quiet` lets files behind an index stay away. */
 const { spawnSync } = require('node:child_process');
 const { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { dirname, join } = require('node:path');
 
+const sideEffects = process.argv[2] === 'quiet' ? false : undefined;
 const FILES = {
-  'package.json': '{ "jest": {} }',
+  'package.json': JSON.stringify({ jest: {}, sideEffects }),
   'fixtures/rates.json': '{ "tax": 10 }',
   'src/index.ts': "export * from './price';\nexport * from './tax';\nexport { label as name } from './label';\n",
   'src/price.ts':
@@ -76,7 +77,7 @@ const STEPS = [
   ['the environment as it was', SOME, () => {
     delete env.STRICT;
   }],
-  ['another package', NONE, () => write('package.json', '{ "jest": {}, "dependencies": { "a": "1.0.0" } }')],
+  ['another package', NONE, () => write('package.json', JSON.stringify({ jest: {}, sideEffects, dependencies: { a: '1.0.0' } }))],
   ['a test file that is gone', SOME, () => rmSync(join(here, 'src/label.test.ts'))],
   ['nothing at the end', ALL, () => {}],
   ['code that loads and no test uses', SOME, () => {

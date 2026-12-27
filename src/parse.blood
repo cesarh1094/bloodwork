@@ -1208,7 +1208,10 @@ fn Reader.import(mut r: Reader) -> u64 fails { bloodwork.tokens.Refused } {
     found.from = r.origin()?
     if !found.required.is_empty() { r.need(")")? }
     r.end_statement()?
-    if is_type { return r.erase(start) }
+    if is_type {
+        r.tree.erased.push(bloodwork.javascript.unquoted(found.from))
+        return r.erase(start)
+    }
     found.end = r.end()
     r.tree.imports.push(move found)
     r.hide(start)
@@ -1230,7 +1233,10 @@ fn Reader.export(mut r: Reader) -> u64 fails { bloodwork.tokens.Refused } {
         }
         if r.take("from") { found.from = r.origin()? }
         r.end_statement()?
-        if is_type { return r.erase(start) }
+        if is_type {
+            if !found.from.is_empty() { r.tree.erased.push(bloodwork.javascript.unquoted(found.from)) }
+            return r.erase(start)
+        }
         found.end = r.end()
         r.tree.exports.push(move found)
         return r.hide(start)

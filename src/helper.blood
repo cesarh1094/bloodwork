@@ -527,6 +527,7 @@ answer().then((found) => {
 });
 "#### },
         File { name: "draw.cjs", text: r####"const WORDS = 32;
+const BYTE = 0x100;
 const BIG = 2 ** 32;
 
 /** Spreads a word over all 32 bits. */
@@ -536,47 +537,103 @@ function scramble(word) {
   return (mixed ^ (mixed >>> 16)) >>> 0;
 }
 
+/** Reads the numbers Blood wrote, in the same order. `write` in `src/shape.blood` picks the same sizes. */
+class Drawn {
+  constructor(bytes) {
+    this.bytes = bytes;
+    this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+    this.at = 0;
+  }
+  whole(min, max) {
+    const { at } = this;
+    const span = max - min;
+    if (span < BYTE) {
+      this.at = at + 1;
+      return min + this.bytes[at];
+    }
+    if (span < BIG) {
+      this.at = at + 4;
+      return min + this.view.getUint32(at, true);
+    }
+    this.at = at + 8;
+    return this.view.getFloat64(at, true);
+  }
+  skip(size) {
+    this.at += size;
+  }
+}
+
 /** Draws from a shape that is only known while a test runs. `words` come from Blood, and zeros draw the
  * smallest value, so Blood can still make a failing case smaller. */
-function draw(shape, words, salt = 0) {
-  let at = 0;
-  const next = () => {
-    const word = words[at % WORDS];
-    const turn = at + salt;
-    at += 1;
+class Words {
+  constructor(words, salt = 0) {
+    this.words = words;
+    this.salt = salt;
+    this.at = 0;
+  }
+  next() {
+    const word = this.words[this.at % WORDS];
+    const turn = this.at + this.salt;
+    this.at += 1;
     if (word === 0 || turn < WORDS) {
       return word;
     }
     return scramble(word ^ Math.imul(turn, 0x9e3779b1));
-  };
-  const upTo = (most) => {
+  }
+  upTo(most) {
     if (most < BIG) {
-      return BigInt(Math.floor((next() / BIG) * (most + 1)));
+      return BigInt(Math.floor((this.next() / BIG) * (most + 1)));
     }
-    const wide = (BigInt(next()) << 32n) + BigInt(next());
+    const wide = (BigInt(this.next()) << 32n) + BigInt(this.next());
     return (wide * (BigInt(most) + 1n)) >> 64n;
-  };
-  const kinds = {
-    whole({ min, max }) {
-      const value = BigInt(Math.max(min, Math.min(max, 0))) + upTo(max - min);
-      return Number(value > max ? value - BigInt(max) + BigInt(min) - 1n : value);
-    },
-    flag: () => upTo(1) === 1n,
-    pick: ({ count }) => Number(upTo(count - 1)),
-    same: () => 0,
-    list: ({ min, max, of }) =>
-      Array.from({ length: min + Number(upTo(max - min)) }, () => one(of)),
-    all: ({ of }) => of.map(one),
-    one({ of }) {
-      const choice = Number(upTo(of.length - 1));
-      return [choice, one(of[choice])];
-    }
-  };
-  const one = (part) => kinds[part.kind](part);
-  return one(shape);
+  }
+  whole(min, max) {
+    const value = BigInt(Math.max(min, Math.min(max, 0))) + this.upTo(max - min);
+    return Number(value > max ? value - BigInt(max) + BigInt(min) - 1n : value);
+  }
+  skip() {}
 }
 
-module.exports = { WORDS, draw, scramble };
+const sizeOf = (min, max) => {
+  if (max - min < BYTE) {
+    return 1;
+  }
+  return max - min < BIG ? 4 : 8;
+};
+/** How many bytes a value of this shape takes, or NaN when that differs from value to value. */
+const sizes = {
+  whole: ({ min, max }) => sizeOf(min, max),
+  flag: () => 1,
+  pick: ({ count }) => sizeOf(0, count - 1),
+  same: () => 0,
+  list: ({ min, max, of }) =>
+    min === max ? 1 + min * sizes[of.kind](of) : NaN,
+  all: ({ of }) => of.reduce((sum, part) => sum + sizes[part.kind](part), 0),
+  one: () => NaN
+};
+
+/** Makes what steps over some values of this shape. */
+function skipper(shape) {
+  const size = sizes[shape.kind](shape);
+  if (size >= 0) {
+    return (from, times) => from.skip(times * size);
+  }
+  const { kind, min, max, of } = shape;
+  const inside = [of].flat().map(skipper);
+  return (from, times) => {
+    for (let i = 0; i < times; i += 1) {
+      if (kind === 'list') {
+        inside[0](from, from.whole(min, max));
+      } else if (kind === 'one') {
+        inside[from.whole(0, of.length - 1)](from, 1);
+      } else {
+        inside.forEach((skip) => skip(from, 1));
+      }
+    }
+  };
+}
+
+module.exports = { WORDS, Drawn, Words, scramble, skipper };
 "#### },
         File { name: "each.cjs", text: r####"const { format, inspect } = require('node:util');
 
@@ -1616,9 +1673,9 @@ const loader = createLoader({ root, ...built });
 const modules = createModules({
   world,
   root,
-  compile(path) {
+  compile(path, index) {
     traced?.loads(path);
-    return loader.compile(path);
+    return loader.compile(path, index);
   },
   looksFor: (path) => traced?.looksFor(path),
   aliases: built.aliases,
@@ -1967,6 +2024,7 @@ send(EMPTY);
 "#### },
         File { name: "interop.cjs", text: r####"const { pathToFileURL } = require('node:url');
 const { dirname } = require('node:path');
+const { ask } = require('./passes.cjs');
 const { environment } = require('./vitest.cjs');
 
 /** Thrown by a load that has to wait first. Trying again after `promise` works. */
@@ -2036,7 +2094,7 @@ Object.assign(globalThis, {
     env: environment
   }),
   /** An import in a file that may wait: the module, or a promise while a mock is still being made. */
-  __need: (module, name) => settled(() => module.require(name)),
+  __need: (module, name, ...names) => settled(() => ask(module, name, names)),
   /** `import(name)`. */
   __load: (module, name) => settled(() => __star(module.require(name))),
   /** Runs a file whose top level may wait. It stays in step until something really has to wait. */
@@ -2116,9 +2174,12 @@ module.exports = function createLoader({ root, pack, planted, changed, blood }) 
   const withBugs = new Set(changed);
   const compiled = new Map();
   const packed = openPack(pack);
+  /** What Blood translated late, because nobody could see before that a test needs it. */
+  const late = new Map();
+  const opened = new Set();
 
-  const translate = (path) => {
-    const { status, stdout, stderr } = spawnSync(blood, ['bloodwork:js', path], {
+  const ask = (verb, path) => {
+    const { status, stdout, stderr } = spawnSync(blood, [verb, path], {
       env,
       encoding: 'utf8',
       maxBuffer: 1 << 28
@@ -2128,20 +2189,30 @@ module.exports = function createLoader({ root, pack, planted, changed, blood }) 
     }
     return JSON.parse(stdout);
   };
-  const codeOf = (path) => {
+  const translate = (path, index) => {
+    if (index && !opened.has(index)) {
+      opened.add(index);
+      for (const [name, code] of Object.entries(ask('bloodwork:behind', relative(root, index)))) {
+        late.set(join(root, name), code);
+      }
+    }
+    return late.get(path) ?? ask('bloodwork:js', path);
+  };
+  const codeOf = (path, index) => {
     const name = relative(root, path);
     if (withBugs.has(name)) {
       return readFileSync(join(root, planted, `${name}.js`), 'utf8');
     }
     const found = packed.find(name, path);
-    return found ? packed.text(found) : translate(path);
+    return found ? packed.text(found) : translate(path, index);
   };
 
   return {
-    compile(path) {
+    /** `index` is the file that passes on names from this one, if that is why it loads. */
+    compile(path, index) {
       if (!compiled.has(path)) {
         // The inner block lets a file declare its own `__dirname` or `require`.
-        const code = codeOf(path);
+        const code = codeOf(path, index);
         const script = new vm.Script(`(function (${WRAPPER}) {"use strict";{${code}\n}})`, {
           filename: path
         });
@@ -2429,6 +2500,7 @@ const { statSync } = require('node:fs');
 const { basename, dirname, isAbsolute, join, parse } = require('node:path');
 const { Pending, settled } = require('./interop.cjs');
 const mocker = require('./mocks.cjs');
+const { ask, asked, openIndex, take, tell } = require('./passes.cjs');
 const createPropertyTests = require('./prop.cjs');
 const { withRequire } = require('./runtime.cjs');
 const strict = require('./strict.cjs');
@@ -2437,6 +2509,8 @@ const timers = require('./timers.cjs');
 const loadReal = Module._load;
 const resolveReal = Module._resolveFilename;
 const plainRequire = Module.prototype.require;
+/** The real module, whatever mocks there are. */
+const loadActual = (request, parent) => take(loadReal(request, parent, false));
 const TEST_NAMES = 'describe xdescribe fdescribe it fit xit test xtest beforeAll beforeEach afterEach afterAll expect jest';
 const isFile = (path) =>
   statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
@@ -2550,6 +2624,7 @@ module.exports = function createModules({
     }
   };
   const own = new Set(Object.keys(Module._cache));
+  tell(looksFor);
   const vitests = new WeakMap();
   const bare = (request) => request.replace(/^node:/, '');
   /** `fs` and `node:fs` are one module. */
@@ -2558,7 +2633,7 @@ module.exports = function createModules({
 
   const automock = (request, parent, copy) => {
     const before = { ...Module._cache };
-    const actual = loadReal(request, parent, false);
+    const actual = loadActual(request, parent);
     for (const key of Object.keys(Module._cache)) {
       if (!before[key] && isApp(key)) {
         delete Module._cache[key];
@@ -2585,7 +2660,7 @@ module.exports = function createModules({
         factory
           ? factory()
           : byHand
-          ? loadReal(byHand, parent, false)
+          ? loadActual(byHand, parent)
           : automock(request, parent, mocker.automock)
       );
     }
@@ -2609,7 +2684,7 @@ module.exports = function createModules({
           __esModule: true
         });
       return keep(
-        byHand ? __star(loadReal(byHand, parent, false)) : automock(request, parent, copy)
+        byHand ? __star(loadActual(byHand, parent)) : automock(request, parent, copy)
       );
     }
     if (waiting.has(path)) {
@@ -2632,7 +2707,7 @@ module.exports = function createModules({
     throw new Pending(done);
   };
 
-  Module._load = function load(request, parent, isMain) {
+  const load = (request, parent, isMain) => {
     if (request === '@jest/globals') {
       return Object.fromEntries(
         TEST_NAMES.split(' ').map((name) => [name, globalThis[name]])
@@ -2674,6 +2749,10 @@ module.exports = function createModules({
       keeping = false;
     }
   };
+  Module._load = (request, parent, isMain) => {
+    const names = asked();
+    return take(load(request, parent, isMain), names);
+  };
 
   const jestFor = (module) => {
     const setMock = (request, factory) => {
@@ -2709,7 +2788,7 @@ module.exports = function createModules({
       doMock: setMock,
       unmock: unset,
       dontMock: unset,
-      requireActual: (request) => loadReal(request, module, false),
+      requireActual: (request) => loadActual(request, module),
       requireMock: (request) =>
         requireMock(resolve(request, module), request, module),
       resetModules: chain(() => {
@@ -2748,7 +2827,7 @@ module.exports = function createModules({
       return found;
     }
     const actual = (request) =>
-      settled(() => __star(loadReal(request, module, false)));
+      settled(() => __star(loadActual(request, module)));
     const set = (request, given) => {
       const path = resolve(request, module);
       looksFor(path);
@@ -2799,12 +2878,12 @@ module.exports = function createModules({
       return;
     }
     withRequire(module);
-    const require = (request) => module.require(request);
+    const require = (request, ...names) => ask(module, request, names);
     require.resolve = (request) => resolve(request, module);
     require.cache = Module._cache;
     require.main = process.mainModule;
     require.extensions = Module._extensions;
-    const { run, saysJest } = compile(path);
+    const { run, saysJest } = compile(path, openIndex());
     const later = run.call(
       module.exports,
       module.exports,
@@ -2933,6 +3012,146 @@ module.exports = function guardNetwork(allowed) {
   };
 };
 "#### },
+        File { name: "passes.cjs", text: r####"const { readFileSync } = require('node:fs');
+const Module = require('node:module');
+const { dirname, isAbsolute, join } = require('node:path');
+
+/** For each file that passes on names of others: how to load the ones nobody asked for yet, and the ones that wait their turn. */
+const passing = new WeakMap();
+const packages = new Map();
+let wanted;
+let looksFor;
+let index;
+
+/** The nearest package.json decides whether its files may stay away. `files` are all the places it could be. */
+function packageAt(folder) {
+  if (!packages.has(folder)) {
+    const file = join(folder, 'package.json');
+    let isQuiet = false;
+    let above = [];
+    try {
+      isQuiet = JSON.parse(readFileSync(file, 'utf8')).sideEffects === false;
+    } catch (error) {
+      if (error.code === 'ENOENT' && dirname(folder) !== folder) {
+        ({ isQuiet, files: above } = packageAt(dirname(folder)));
+      }
+    }
+    packages.set(folder, { isQuiet, files: [file, ...above] });
+  }
+  return packages.get(folder);
+}
+
+/** The package of the file this names. Finding a file right here takes no search: only its folder counts. */
+function packageOf(request, module) {
+  try {
+    const path = request.startsWith('.')
+      ? join(dirname(module.filename), request)
+      : Module._resolveFilename(request, module);
+    return isAbsolute(path) ? packageAt(dirname(path)) : { isQuiet: false, files: [] };
+  } catch {
+    return { isQuiet: false, files: [] };
+  }
+}
+
+/**
+ * What translated files call for `export { b as a } from`, with `{ a: 'b' }`, and for `export * as a from`, with `{ a: '' }`.
+ * In a package that says `"sideEffects": false`, the other file loads when somebody asks for the name. In any other it loads now.
+ */
+globalThis.__pass = (module, request, load, names) => {
+  const { exports } = module;
+  const { isQuiet, files } = packageOf(request, module);
+  if (!passing.has(exports)) {
+    passing.set(exports, { loads: new Map(), waiting: new Set(), busy: false, files: undefined });
+  }
+  const passed = passing.get(exports);
+  if (passed.files !== files) {
+    passed.files = files;
+    files.forEach(looksFor);
+  }
+  const all = Object.entries(names).map(([name, inner]) => {
+    let found;
+    const behind = () => {
+      if (found === undefined) {
+        const outer = index;
+        index = module.filename;
+        try {
+          found = load(inner);
+        } finally {
+          index = outer;
+        }
+      }
+      return found;
+    };
+    Object.defineProperty(exports, name, {
+      configurable: true,
+      enumerable: true,
+      get: () => (inner ? behind()[inner] : behind())
+    });
+    return [name, behind];
+  });
+  for (const [name, behind] of all) {
+    if (isQuiet) {
+      passed.loads.set(name, behind);
+    } else {
+      behind();
+    }
+  }
+};
+
+module.exports = {
+  /** Who wants to know which package.json files were read. */
+  tell(told) {
+    looksFor = told;
+  },
+  /** The file that passes on names from the one that loads now. */
+  openIndex: () => index,
+  /** Like `module.require(request)`, for a file that uses only these names. No names means all. */
+  ask(module, request, names) {
+    wanted = names.length ? names : undefined;
+    try {
+      return module.require(request);
+    } finally {
+      wanted = undefined;
+    }
+  },
+  /** The names the load that starts now is for. Loads inside it are for others. */
+  asked() {
+    const names = wanted;
+    wanted = undefined;
+    return names;
+  },
+  /**
+   * Loads what is behind these names, or behind all, and gives back the same exports. A file that loads here may ask for more.
+   * That comes after it, as in a real import, so files that need each other all load.
+   */
+  take(exports, names) {
+    const passed = passing.get(exports);
+    if (!passed) {
+      return exports;
+    }
+    const { loads, waiting } = passed;
+    for (const name of names ?? loads.keys()) {
+      if (loads.has(name)) {
+        waiting.add(name);
+      }
+    }
+    if (passed.busy) {
+      return exports;
+    }
+    passed.busy = true;
+    try {
+      for (const name of waiting) {
+        loads.get(name)();
+        loads.delete(name);
+        waiting.delete(name);
+      }
+    } finally {
+      passed.busy = false;
+    }
+    return exports;
+  }
+};
+"#### },
         File { name: "prop.cjs", text: r####"const MORE = ['concurrent', 'skip', 'only', 'todo', 'fails'];
 const CHOICES = ['skipIf', 'runIf'];
 
@@ -2980,7 +3199,7 @@ module.exports = function createPropertyTests(fc, test, again) {
 "#### },
         File { name: "properties.cjs", text: r####"const { spawnSync } = require('node:child_process');
 const { inspect } = require('node:util');
-const { WORDS, draw, scramble } = require('./draw.cjs');
+const { WORDS, Drawn, Words, scramble, skipper } = require('./draw.cjs');
 const strict = require('./strict.cjs');
 
 /** Taken now, so `trace.cjs` sees only what the tests ask for. */
@@ -2991,54 +3210,59 @@ const SHRINK_TRIES = 256;
 const SPARES = 24;
 /** More cases than this are made again when they are needed again. */
 const MOST_KEPT = 10_000;
-const NEWLINE = 10;
-const CHUNK = 65_536;
 const SKIPPED = new Error('This case does not count');
 const UNFIT = new Error(`A filter refused ${SPARES} values in a row`);
 
-/** `shape` tells Blood what to draw. `build` turns the drawn value into the test's own. */
+/** `shape` tells Blood what to draw. `read` turns what Blood drew into the test's own value. */
 const methods = Object.assign(Object.create(strict('arbitrary.')), {
   noShrink() {
     return this;
   }
 });
-const arbitrary = (shape, build) => ({
+const arbitrary = (shape, read) => ({
   __proto__: methods,
   shape,
-  build,
-  map: (change) => arbitrary(shape, (raw) => change(build(raw))),
+  read,
+  map: (change) => arbitrary(shape, (from) => change(read(from))),
   chain: (change) =>
-    all([{ shape, build }, words()]).map(([value, drawn]) => {
-      const next = change(value);
-      return next.build(draw(next.shape, drawn));
-    }),
-  filter: (keep) =>
-    arbitrary({ kind: 'list', min: SPARES, max: SPARES, of: shape }, (raw) => {
-      for (const each of raw) {
-        const value = build(each);
+    all([{ shape, read }, words()]).map(([value, drawn]) =>
+      change(value).read(new Words(drawn))
+    ),
+  filter: (keep) => {
+    const skip = skipper(shape);
+    return arbitrary({ kind: 'list', min: SPARES, max: SPARES, of: shape }, (from) => {
+      from.whole(SPARES, SPARES);
+      for (let left = SPARES - 1; left >= 0; left -= 1) {
+        const value = read(from);
         if (keep(value)) {
+          skip(from, left);
           return value;
         }
       }
       throw UNFIT;
-    })
+    });
+  }
 });
 const whole = (min, max) =>
-  arbitrary({ kind: 'whole', min, max }, (raw) => raw);
+  arbitrary({ kind: 'whole', min, max }, (from) => from.whole(min, max));
 const all = (parts) =>
-  arbitrary({ kind: 'all', of: parts.map(({ shape }) => shape) }, (raw) =>
-    parts.map(({ build }, i) => build(raw[i]))
+  arbitrary({ kind: 'all', of: parts.map(({ shape }) => shape) }, (from) =>
+    parts.map(({ read }) => read(from))
   );
 
 const oneOf = (parts) =>
-  arbitrary(
-    { kind: 'one', of: parts.map(({ shape }) => shape) },
-    ([choice, raw]) => parts[choice].build(raw)
+  arbitrary({ kind: 'one', of: parts.map(({ shape }) => shape) }, (from) =>
+    parts[from.whole(0, parts.length - 1)].read(from)
   );
-const listOf = (of, min, max) =>
-  arbitrary({ kind: 'list', min, max, of: of.shape }, (raw) =>
-    raw.map(of.build)
-  );
+const listOf = ({ shape, read }, min, max) =>
+  arbitrary({ kind: 'list', min, max, of: shape }, (from) => {
+    const length = from.whole(min, max);
+    const list = [];
+    while (list.length < length) {
+      list.push(read(from));
+    }
+    return list;
+  });
 const SAFE = Number.MAX_SAFE_INTEGER;
 const LATEST = 8_640_000_000_000_000;
 const PRINTABLE = [32, 126];
@@ -3082,21 +3306,28 @@ function unique(
     typeof comparator === 'function'
       ? comparator
       : (a, b) => (comparator === 'IsStrictlyEqual' ? a === b : Object.is(a, b));
-  return all([whole(min, max), listOf(of, max + SPARES, max + SPARES)]).map(
-    ([length, values]) => {
-      const kept = [];
-      for (const value of values) {
-        const key = selector(value);
-        if (!kept.some((other) => same(selector(other), key))) {
-          kept.push(value);
-        }
+  const given = max + SPARES;
+  const skip = skipper(of.shape);
+  return arbitrary(all([whole(min, max), listOf(of, given, given)]).shape, (from) => {
+    const length = from.whole(min, max);
+    from.whole(given, given);
+    const kept = [];
+    const keys = [];
+    let left = given;
+    for (; left > 0 && kept.length < length; left -= 1) {
+      const value = of.read(from);
+      const key = selector(value);
+      if (!keys.some((other) => same(other, key))) {
+        kept.push(value);
+        keys.push(key);
       }
-      if (kept.length < min) {
-        throw UNFIT;
-      }
-      return kept.slice(0, length);
     }
-  );
+    if (kept.length < min) {
+      throw UNFIT;
+    }
+    skip(from, left);
+    return kept;
+  });
 }
 
 const WORD = 0xffffffff;
@@ -3128,7 +3359,7 @@ const functionOf = (of) =>
           (sum, letter) => scramble(sum + letter.codePointAt(0) + 1),
           WORDS
         );
-        known.set(key, of.build(draw(of.shape, drawn, salt)));
+        known.set(key, of.read(new Words(drawn, salt)));
       }
       return known.get(key);
     };
@@ -3175,10 +3406,12 @@ const generators = {
     whole(0, (typeof given === 'number' ? given : given?.max) ?? 0x7fffffff),
   func: functionOf,
   anything,
-  boolean: () => arbitrary({ kind: 'flag' }, (raw) => raw),
+  boolean: () => arbitrary({ kind: 'flag' }, (from) => from.whole(0, 1) === 1),
   constant: (value) => arbitrary({ kind: 'same' }, () => value),
   constantFrom: (...values) =>
-    arbitrary({ kind: 'pick', count: values.length }, (raw) => values[raw]),
+    arbitrary({ kind: 'pick', count: values.length }, (from) =>
+      values[from.whole(0, values.length - 1)]
+    ),
   oneof: (...parts) =>
     oneOf(
       parts.flatMap((part) => {
@@ -3223,17 +3456,6 @@ module.exports = function createProperties({ blood, shared, shrinks, explore }) 
     }
     return stdout;
   };
-  /** Some cases at a time, because 100,000 of them as text fill the memory. */
-  function* linesOf(bytes) {
-    for (let from = 0, to; from < bytes.length; from = to + 1) {
-      to = bytes.lastIndexOf(NEWLINE, from + CHUNK);
-      if (to < from) {
-        to = bytes.indexOf(NEWLINE, from);
-      }
-      to = to < 0 ? bytes.length : to;
-      yield* bytes.toString('latin1', from, to).split('\n');
-    }
-  }
   const casesFor = (shape, seed, count) => {
     const make = () => ask('cases', { shape, seed, count, verdicts: '' });
     if (count > MOST_KEPT) {
@@ -3281,27 +3503,26 @@ module.exports = function createProperties({ blood, shared, shrinks, explore }) 
     }
     const shape = JSON.stringify(parts.shape);
     const seed = wanted >>> 0;
-    let index = -1;
-    for (const line of linesOf(casesFor(shape, seed, numRuns))) {
-      index += 1;
-      let error = yield parts.build(JSON.parse(line));
+    const from = new Drawn(casesFor(shape, seed, numRuns));
+    for (let index = 0; index < numRuns; index += 1) {
+      const { at } = from;
+      let error = yield parts.read(from);
       if (error) {
-        let args = parts.build(JSON.parse(line));
+        from.at = at;
+        let args = parts.read(from);
         let verdicts = '';
         while (shrinks()) {
-          const [next] = linesOf(
-            ask('smaller', {
-              shape,
-              seed: seed + index,
-              count: SHRINK_TRIES,
-              verdicts
-            })
-          );
-          if (next.startsWith('=')) {
-            args = parts.build(JSON.parse(next.slice(1)));
+          const next = ask('smaller', {
+            shape,
+            seed: seed + index,
+            count: SHRINK_TRIES,
+            verdicts
+          });
+          if (next.at(-1) === 1) {
+            args = parts.read(new Drawn(next));
             break;
           }
-          const smaller = fitting(() => parts.build(JSON.parse(next)));
+          const smaller = fitting(() => parts.read(new Drawn(next)));
           const still = smaller && (yield smaller);
           verdicts += still ? 'F' : 'P';
           error = still ?? error;
@@ -3327,8 +3548,8 @@ module.exports = function createProperties({ blood, shared, shrinks, explore }) 
   const sample = (of, given) => {
     const { numRuns = 10, seed = 1 } =
       typeof given === 'number' ? { numRuns: given } : given ?? {};
-    const lines = linesOf(casesFor(JSON.stringify(of.shape), seed >>> 0, numRuns));
-    return Array.from(lines, (line) => of.build(JSON.parse(line)));
+    const from = new Drawn(casesFor(JSON.stringify(of.shape), seed >>> 0, numRuns));
+    return Array.from({ length: numRuns }, () => of.read(from));
   };
 
   const forgetShared = () => {

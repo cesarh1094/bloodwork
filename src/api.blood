@@ -104,9 +104,10 @@ pub fn javascript(source: str) -> str fails { bloodwork.tokens.Refused, std.Malf
 /// While tests run, Node starts your program again to draw random values and to translate files it meets late.
 pub fn serve(args: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, Problem } {
     match args.get(0) ?? "" {
-        "bloodwork:cases" => bloodwork.serving.cases(false)?
-        "bloodwork:smaller" => bloodwork.serving.cases(true)?
+        "bloodwork:cases" => bloodwork.serving.cases()?
+        "bloodwork:smaller" => bloodwork.serving.smaller()?
         "bloodwork:js" => bloodwork.serving.translated(args.get(1)?)?
+        "bloodwork:behind" => bloodwork.serving.behind(args.get(1)?)?
         _ => return false
     }
     true

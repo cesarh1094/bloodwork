@@ -7,9 +7,6 @@ pub fn is_test(path: str) -> bool { path.ends_with(".test.ts") || path.ends_with
 
 pub fn is_source(path: str) -> bool { path.ends_with(".ts") && !path.ends_with(".d.ts") }
 
-/// What each file imports.
-pub struct Links { pub known: Map<str, Vec<str>> }
-
 /// Every quoted text that may name a file: `./a`, or one an alias matches.
 pub fn quoted(aliases: Vec<bloodwork.settings.Alias>, source: str) -> Vec<str> {
     let found: Vec<str> = []
@@ -65,18 +62,6 @@ pub fn resolve(aliases: Vec<bloodwork.settings.Alias>, from_file: str, path: str
         }
     }
     .None
-}
-
-/// Every file these files reach through their imports, themselves included.
-pub fn Links.reached(l: Links, starts: Vec<str>) -> Vec<str> {
-    let seen: Set<str> = Set.new()
-    let todo = starts.clone()
-    while !todo.is_empty() {
-        let file = todo.pop() ?? ""
-        if !seen.insert(file.clone()) { continue }
-        for next in l.known.lookup(file) ?? [] { todo.push(next.clone()) }
-    }
-    [f.clone() for f in seen.items_view()]
 }
 
 /// The TypeScript files below `folder` that `keep` picks.

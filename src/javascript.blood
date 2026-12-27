@@ -302,14 +302,23 @@ fn getter(outer: str, value: str) -> str { "Object.defineProperty(exports, \"$ou
 
 fn exports_default(names: Vec<bloodwork.tree.Binding>) -> bool { names.any({ b => b.outer == "default" }) }
 
-/// Loads a module. A file that waits also waits for the mocks a module still needs.
-fn load(from: str, waits: bool, require: str) -> str { if waits { "(yield __need(module, $from))" } else { "$require($from)" } }
+/// Loads a module, or what is behind some of its names. A file that waits also waits for the mocks a module still needs.
+fn load(from: str, names: str, waits: bool, require: str) -> str { if waits { "(yield __need(module, $from$names))" } else { "$require($from$names)" } }
 
-fn required(from: str, names: Vec<bloodwork.tree.Binding>, interop: bool, waits: bool, require: str) -> str {
-    let with_default = interop && exports_default(names)
-    let only_default = !names.any({ b => b.outer != "default" })
-    let loaded = load(from, waits, require)
+/// `names` go to `load`, and tell which names of the module this file uses.
+fn required(from: str, bindings: Vec<bloodwork.tree.Binding>, names: str, interop: bool, waits: bool, require: str) -> str {
+    let with_default = interop && exports_default(bindings)
+    let only_default = !bindings.any({ b => b.outer != "default" })
+    let loaded = load(from, names, waits, require)
     if !with_default { loaded } else if only_default { "__default($loaded)" } else { "__star($loaded)" }
+}
+
+fn listed(names: Vec<str>) -> str { std.text.join([", \"$n\"" for n in names], "") }
+
+/// Passes names on from another file. That one loads when somebody asks for them, if its package allows it.
+fn pass(from: str, load: str, names: Vec<bloodwork.tree.Binding>) -> str {
+    let pairs = std.text.join(["\"${b.inner}\": \"${b.outer}\"" for b in names], ", ")
+    "__pass(module, $from, (name) => $load, { $pairs });"
 }
 
 fn write_enums(t: bloodwork.tree.Tree, mut w: Work) {
@@ -351,15 +360,19 @@ fn walk_enums(t: bloodwork.tree.Tree, mut w: Work) {
     }
 }
 
-fn write_imports(t: bloodwork.tree.Tree, interop: bool, exported: Set<str>, mut w: Work) {
+/// Gives back what is left of them: which files, and which of their names.
+fn write_imports(t: bloodwork.tree.Tree, interop: bool, exported: Set<str>, mut w: Work) -> Vec<bloodwork.face.Use> {
+    let left: Vec<bloodwork.face.Use> = []
     for i in 0..t.imports.len() {
         let m = t.imports[i]
         let from = m.from.clone()
-        let kept = m.bare || w.used.contains(m.star) || w.used.contains(m.required) || exported.contains(m.star) || exported.contains(m.required) ||
-            m.names.any({ b => w.used.contains(b.inner) || exported.contains(b.inner) })
+        let used = [b.outer.clone() for b in m.names if w.used.contains(b.inner) || exported.contains(b.inner)]
+        let kept = m.bare || !used.is_empty() || w.used.contains(m.star) || w.used.contains(m.required) || exported.contains(m.star) || exported.contains(m.required)
+        if kept && (m.bare || !m.star.is_empty() || !m.required.is_empty()) { left.push(bloodwork.face.whole(unquoted(from))) }
+        for name in used { left.push(bloodwork.face.Use { path: unquoted(from), name: name.clone() }) }
         let name = alias(from, i)
         let from_vitest = unquoted(from) == VITEST
-        let loaded = load(from, w.waits && !from_vitest, w.require)
+        let loaded = load(from, "", w.waits && !from_vitest, w.require)
         let text = if !kept || (unquoted(from) == TEST_GLOBALS) {
             ""
         } else if m.bare {
@@ -370,7 +383,7 @@ fn write_imports(t: bloodwork.tree.Tree, interop: bool, exported: Set<str>, mut 
             let whole = if interop { "__star($loaded)" } else { loaded.clone() }
             if m.names.is_empty() { "const ${m.star} = $whole;" } else { "const $name = $whole, ${m.star} = $name;" }
         } else {
-            "const $name = ${required(from, m.names, interop, w.waits && !from_vitest, w.require)};"
+            "const $name = ${required(from, m.names, if from_vitest { "" } else { listed(used) }, interop, w.waits && !from_vitest, w.require)};"
         }
         if from_vitest {
             w.first.push(text)
@@ -379,6 +392,7 @@ fn write_imports(t: bloodwork.tree.Tree, interop: bool, exported: Set<str>, mut 
             w.put(m.start, m.end, text)
         }
     }
+    left
 }
 
 /// The names this gives to other files.
@@ -392,7 +406,7 @@ pub fn exported(t: bloodwork.tree.Tree, e: bloodwork.tree.Export) -> Set<str> {
     names
 }
 
-fn write_exports(t: bloodwork.tree.Tree, interop: bool, own: Set<str>, mut w: Work) {
+fn write_exports(t: bloodwork.tree.Tree, interop: bool, own: Set<str>, mut uses: Vec<bloodwork.face.Use>, mut w: Work) {
     let functions: Set<str> = Set.new()
     for kid in t.kids(t.root) { if is_function(t, kid) { let _new = functions.insert(t.mark(kid)) } }
     let later: Vec<str> = []
@@ -432,15 +446,23 @@ fn write_exports(t: bloodwork.tree.Tree, interop: bool, own: Set<str>, mut w: Wo
             }
             .Assigned => w.put(e.start, e.kid_start, "module.exports = ")
             .Everything => {
-                let text = if e.star.is_empty() { "__everything(${w.require}(${e.from}), exports);" } else if interop { "exports.${e.star} = __star(${w.require}(${e.from}));" } else { "exports.${e.star} = ${w.require}(${e.from});" }
+                let loaded = load(e.from, "", false, w.require)
+                let text = if e.star.is_empty() { "__everything($loaded, exports);" } else { pass(e.from, if interop { "__star($loaded)" } else { loaded.clone() }, [bloodwork.tree.Binding { outer: "", inner: e.star.clone() }]) }
                 w.put(e.start, e.end, text)
             }
             .Listed => {
                 let text = ""
                 if !e.from.is_empty() && !e.names.is_empty() {
-                    let name = alias(e.from, t.imports.len() + i)
-                    text.push("const $name = ${required(e.from, e.names, interop, w.waits, w.require)};")
-                    for b in e.names { text.push(getter(b.inner, "$name.${b.outer}")) }
+                    if w.waits {
+                        let name = alias(e.from, t.imports.len() + i)
+                        text.push("const $name = ${required(e.from, e.names, listed([b.outer.clone() for b in e.names]), interop, true, w.require)};")
+                        for b in e.names {
+                            text.push(getter(b.inner, "$name.${b.outer}"))
+                            uses.push(bloodwork.face.Use { path: unquoted(e.from), name: b.outer.clone() })
+                        }
+                    } else {
+                        text.push(pass(e.from, required(e.from, e.names, ", name", interop, false, w.require), e.names))
+                    }
                 } else {
                     for b in e.names {
                         let value = w.names.lookup(b.outer) ?? ""
@@ -494,8 +516,15 @@ fn apply(source: str, first: str, last: str, mut edits: Vec<bloodwork.tree.Edit>
 }
 
 /// TypeScript in, CommonJS out. Line numbers stay the same. `interop` is TypeScript's `esModuleInterop`.
-pub fn from_typescript(source: str, interop: bool) -> str fails { bloodwork.tokens.Refused, std.Malformed } {
-    let t = bloodwork.parse.read(source)?
+pub fn from_typescript(source: str, interop: bool) -> str fails { bloodwork.tokens.Refused, std.Malformed } { from_tree(bloodwork.parse.read(source)?, interop)?.js }
+
+pub struct Output {
+    pub js: str
+    /// What it loads as soon as it runs.
+    pub uses: Vec<bloodwork.face.Use>
+}
+
+pub fn from_tree(t: bloodwork.tree.Tree, interop: bool) -> Output fails { bloodwork.tokens.Refused, std.Malformed } {
     if !t.gaps.is_empty() {
         let gap = t.gaps[0]
         fail bloodwork.tokens.Refused { at: gap.at, want: if gap.decorator { "no decorators, which are not supported yet" } else { "no namespaces with values in them, which are not supported yet" } }
@@ -550,8 +579,8 @@ pub fn from_typescript(source: str, interop: bool) -> str fails { bloodwork.toke
     let uses_vitest = !w.global_vi.is_empty() || t.imports.any({ m => unquoted(m.from) == VITEST && m.names.any({ b => w.used.contains(b.inner) }) })
     w.waits = w.waits || uses_vitest
     for name in w.global_vi.items_view() { w.first.push("const $name = ${w.require}(\"vitest\").$name;") }
-    write_imports(t, interop, listed, mut w)
-    write_exports(t, interop, own, mut w)
+    let uses = write_imports(t, interop, listed, mut w)
+    write_exports(t, interop, own, mut uses, mut w)
     write_enums(t, mut w)
     lift_mocks(t, mut w)
     lift_vitest(t, mut w)
@@ -561,5 +590,6 @@ pub fn from_typescript(source: str, interop: bool) -> str fails { bloodwork.toke
     for e in t.edits { all.push(e.clone()) }
     for e in move edits { all.push(move e) }
     let head = if t.module { "\"use strict\";Object.defineProperty(exports, \"__esModule\", { value: true });" } else { "\"use strict\";" }
-    if waits { apply(source, "${head}return __run(module, function* () {$first", "});", mut all)? } else { apply(source, "$head$first", "", mut all)? }
+    let js = if waits { apply(t.source, "${head}return __run(module, function* () {$first", "});", mut all)? } else { apply(t.source, "$head$first", "", mut all)? }
+    Output { js, uses }
 }
