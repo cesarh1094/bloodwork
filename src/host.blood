@@ -25,6 +25,8 @@ pub struct Setup {
     pub options: str
     pub settings: bloodwork.settings.Settings
     pub aliases: Vec<bloodwork.settings.Alias>
+    /// What each `export *` gives, by index.
+    pub stars: Map<str, bloodwork.links.Stars>
 }
 
 @derive(std.Json)

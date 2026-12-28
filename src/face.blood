@@ -21,17 +21,20 @@ pub struct Face {
     pub own: Vec<str>
     /// It does nothing but pass names on.
     pub is_index: bool
+    /// It may give names that nobody can read here.
+    pub is_unsure: bool
 }
 
 pub fn whole(path: str) -> Use { Use { path: path.clone(), name: "" } }
 
 /// A file that bloodwork cannot read uses all it names.
-pub fn unread(named: Vec<str>) -> Face { Face { named: named.clone(), uses: [whole(p) for p in named], passed: Map.new(), stars: [], own: [], is_index: false } }
+pub fn unread(named: Vec<str>) -> Face { Face { named: named.clone(), uses: [whole(p) for p in named], passed: Map.new(), stars: [], own: [], is_index: false, is_unsure: true } }
 
 /// `kept` is what the JavaScript loads as soon as it runs. `named` are the paths `bloodwork.imports.quoted` finds.
 pub fn read(t: bloodwork.tree.Tree, kept: Vec<Use>, named: Vec<str>) -> Face {
     let face = unread(named)
     face.uses = kept.clone()
+    face.is_unsure = t.exports.any({ e => e.kind is .Assigned })
     let rest = [p.clone() for p in t.erased]
     for m in t.imports { rest.push(bloodwork.javascript.unquoted(m.from)) }
     for e in t.exports {
@@ -62,7 +65,7 @@ pub fn read(t: bloodwork.tree.Tree, kept: Vec<Use>, named: Vec<str>) -> Face {
 
 /// The same with files for paths. What is no file here goes.
 pub fn Face.placed(f: Face, files: Map<str, str>) -> Face {
-    let out = Face { named: [], uses: [], passed: Map.new(), stars: [], own: f.own.clone(), is_index: f.is_index }
+    let out = Face { named: [], uses: [], passed: Map.new(), stars: [], own: f.own.clone(), is_index: f.is_index, is_unsure: f.is_unsure || f.stars.any({ s => !files.contains(s) }) }
     let seen: Set<str> = Set.new()
     for path in f.named { if files.lookup(path) is .Some(to) { if seen.insert(to.clone()) { out.named.push(to.clone()) } } }
     for u in f.uses { if files.lookup(u.path) is .Some(to) { out.uses.push(Use { path: to, name: u.name.clone() }) } }

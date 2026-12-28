@@ -1,6 +1,6 @@
 const Module = require('node:module');
 const { statSync } = require('node:fs');
-const { basename, dirname, isAbsolute, join, parse } = require('node:path');
+const { basename, dirname, isAbsolute, join, parse, relative } = require('node:path');
 const { Pending, settled } = require('./interop.cjs');
 const mocker = require('./mocks.cjs');
 const { ask, asked, openIndex, take, tell } = require('./passes.cjs');
@@ -44,6 +44,7 @@ module.exports = function createModules({
   root,
   compile,
   looksFor,
+  stars,
   aliases,
   keepLoaded,
   replace,
@@ -127,7 +128,14 @@ module.exports = function createModules({
     }
   };
   const own = new Set(Object.keys(Module._cache));
-  tell(looksFor);
+  /** What Blood says a star gives does not count for a mock. */
+  const starsOf = (index) => {
+    const found = stars[relative(root, index)];
+    const isMocked =
+      factories.size > 0 && found?.files.some((file) => factories.has(join(root, file)));
+    return isMocked ? undefined : found?.names;
+  };
+  tell(looksFor, starsOf);
   const vitests = new WeakMap();
   const bare = (request) => request.replace(/^node:/, '');
   /** `fs` and `node:fs` are one module. */

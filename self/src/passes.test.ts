@@ -2,6 +2,8 @@ import { one } from './loud';
 import { Animal, rate } from './quiet';
 import * as quiet from './quiet';
 import * as owner from './quiet/owner';
+import { label } from './quiet/stars';
+import * as stars from './quiet/stars';
 
 declare global {
   var loaded: string[] | undefined;
@@ -32,6 +34,26 @@ describe('an index that passes on names', () => {
   it('loads everything where a package does not say it may wait', () => {
     expect(one).toBe(1);
     expect(early).toContain('two');
+  });
+
+  it('finds the one file behind `export *` that has a name', () => {
+    expect(label).toBe('label');
+    expect(stars.twice(2)).toBe(4);
+  });
+
+  it('loads every file behind `export *` for who asks for all of it, and stays whole when one fails', () => {
+    for (const _ of [1, 2]) {
+      expect(() => jest.requireActual('./quiet/stars')).toThrow('Nobody asked for this file');
+    }
+    expect(stars.twice(3)).toBe(6);
+  });
+
+  it('asks a mock behind `export *` which names it has', () => {
+    jest.resetModules();
+    jest.doMock('./quiet/label', () => ({ other: 'mocked' }));
+    jest.dontMock('./quiet/rate');
+    expect(jest.requireActual('./quiet/both')).toMatchObject({ other: 'mocked', word: 'mocked' });
+    jest.dontMock('./quiet/label');
   });
 
   it('fails when somebody asks for a file that cannot load', async () => {

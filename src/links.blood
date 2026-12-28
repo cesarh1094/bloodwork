@@ -94,3 +94,46 @@ pub fn Web.used(mut w: Web, starts: Vec<str>) -> (Vec<str>, Vec<Way>) {
     files.sort_by_key({ f => f.clone() })
     (files, ways)
 }
+
+/// Which names each `export *` of an index gives, in the order of its lines, and every file that says so.
+@derive(std.Json)
+pub struct Stars {
+    pub names: Vec<Vec<str>>
+    pub files: Vec<str>
+}
+
+/// Adds the names this file gives. False when only running it can tell.
+fn Web.gives(w: Web, path: str, mut names: Vec<str>, mut seen: Set<str>) -> bool {
+    if !seen.insert(path.clone()) { return true }
+    let .Some(face) = w.faces.get_view(path) else { return false }
+    if face.is_unsure { return false }
+    for name in face.own { names.push(name.clone()) }
+    for name in face.passed.keys() { names.push(name.clone()) }
+    for star in face.stars { if !w.gives(star.clone(), mut names, mut seen) { return false } }
+    true
+}
+
+/// A name that two of them give comes from the first. An index is left out when nobody can tell without running it.
+pub fn Web.stars(w: Web) -> Map<str, Stars> {
+    let out: Map<str, Stars> = Map.new()
+    for path in w.faces.keys() {
+        let .Some(face) = w.faces.get_view(path) else { continue }
+        if !face.is_index || face.is_unsure || face.stars.is_empty() { continue }
+        let found = Stars { names: [], files: [] }
+        let given: Set<str> = Set.new()
+        let _new = given.insert("default")
+        let files: Set<str> = Set.new()
+        let is_sure = true
+        for star in face.stars {
+            let names: Vec<str> = []
+            let seen: Set<str> = Set.new()
+            is_sure = is_sure && w.gives(star.clone(), mut names, mut seen)
+            found.names.push([n.clone() for n in names if given.insert(n.clone())])
+            for file in seen.items_view() { let _new = files.insert(file.clone()) }
+        }
+        if !is_sure { continue }
+        found.files = [f.clone() for f in files.items_view()]
+        out.insert(path.clone(), found)
+    }
+    out
+}

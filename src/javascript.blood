@@ -426,13 +426,14 @@ pub fn exported(t: bloodwork.tree.Tree, e: bloodwork.tree.Export) -> Set<str> {
     names
 }
 
-/// Whether all this file does is give names of other files, each one by name.
+/// Whether all this file does is give names of other files.
 fn only_passes(t: bloodwork.tree.Tree) -> bool {
-    !t.exports.is_empty() && t.imports.is_empty() && t.enums.is_empty() && t.kids(t.root).all({ n => t.nodes[n].kind is .Opaque }) && t.exports.all({ e => !e.from.is_empty() && (e.kind is .Listed || !e.star.is_empty()) })
+    !t.exports.is_empty() && t.imports.is_empty() && t.enums.is_empty() && t.kids(t.root).all({ n => t.nodes[n].kind is .Opaque }) && t.exports.all({ e => !e.from.is_empty() })
 }
 
-/// One line of an index, as `__index` takes it. The number says how to wrap the file: not, with `__default`, or with `__star`.
+/// One line of an index, as `__index` takes it. The number says how to wrap the file: not, with `__default`, or with `__star`. 3 is `export *`.
 fn line(e: bloodwork.tree.Export, interop: bool) -> str {
+    if e.kind is .Everything && e.star.is_empty() { return "[${e.from}, 3, {}]" }
     let names = e.names.clone()
     if !e.star.is_empty() { names.push(bloodwork.tree.Binding { outer: "", inner: e.star.clone() }) }
     let wrap = if !interop || !(exports_default(names) || !e.star.is_empty()) { "0" } else if names.any({ b => b.outer != "default" }) { "2" } else { "1" }
@@ -442,7 +443,7 @@ fn line(e: bloodwork.tree.Export, interop: bool) -> str {
 fn write_exports(t: bloodwork.tree.Tree, interop: bool, own: Set<str>, mut uses: Vec<bloodwork.face.Use>, mut w: Work) {
     if only_passes(t) && !w.waits {
         for e in t.exports { w.put(e.start, e.end, "") }
-        let lines = [line(e, interop) for e in t.exports if !e.names.is_empty() || !e.star.is_empty()]
+        let lines = [line(e, interop) for e in t.exports if !e.names.is_empty() || e.kind is .Everything]
         w.first.push("__index(module, ${w.require}, () => [${std.text.join(lines, ", ")}]);")
         return
     }
