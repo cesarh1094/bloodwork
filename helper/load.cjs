@@ -41,7 +41,8 @@ function openPack(path) {
 
 /** Turns a TypeScript file into the function that runs it. */
 module.exports = function createLoader({ root, pack, planted, changed, blood }) {
-  const withBugs = new Set(changed);
+  /** Each file with bugs in it, and its number in the folder. */
+  const withBugs = new Map(changed.map((name, index) => [name, index]));
   const compiled = new Map();
   const packed = openPack(pack);
   /** What Blood translated late, because nobody could see before that a test needs it. */
@@ -71,7 +72,7 @@ module.exports = function createLoader({ root, pack, planted, changed, blood }) 
   const codeOf = (path, index) => {
     const name = relative(root, path);
     if (withBugs.has(name)) {
-      return readFileSync(join(root, planted, `${name}.js`), 'utf8');
+      return readFileSync(join(root, planted, `${withBugs.get(name)}.js`), 'utf8');
     }
     const found = packed.find(name, path);
     return found ? packed.text(found) : translate(path, index);

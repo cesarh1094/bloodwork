@@ -91,11 +91,11 @@ fn handle(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Clock, std.sys.
             if call.mutate {
                 if !call.name.is_empty() { fail Problem { message: "--name works without mutate only" } }
                 let report = mutate(options)?
-                std.sys.Stdio.write_out(if call.json { "${std.json.encode(report)}\n" } else if pretty { bloodwork.pretty.mutants(report) } else { bloodwork.show.mutants(report) })?
+                std.sys.Stdio.write_out(if call.json { "${std.json.encode(report)}\n" } else if pretty { bloodwork.pretty.mutants(bloodwork.show.safe_mutants(report)) } else { bloodwork.show.mutants(bloodwork.show.safe_mutants(report)) })?
                 return if report.undecided > 0 || report.skipped.any({ s => s.isTest }) { 1 } else { 0 }
             }
             let report = run(options)?
-            std.sys.Stdio.write_out(if call.json { "${std.json.encode(report)}\n" } else if pretty { bloodwork.pretty.tests(report) } else { bloodwork.show.tests(report) })?
+            std.sys.Stdio.write_out(if call.json { "${std.json.encode(report)}\n" } else if pretty { bloodwork.pretty.tests(bloodwork.show.safe_tests(report)) } else { bloodwork.show.tests(bloodwork.show.safe_tests(report)) })?
             return if report.failed == 0 { 0 } else { 1 }
         }
     }
@@ -106,11 +106,11 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         try { handle(std.os.args())? } catch {
             Problem { message } => {
-                std.sys.Stdio.eprintln(message)
+                std.sys.Stdio.eprintln(bloodwork.show.plain(message))
                 2
             }
             std.sys.IoError { kind, path, .. } => {
-                std.sys.Stdio.eprintln("bloodwork could not use $path: $kind")
+                std.sys.Stdio.eprintln(bloodwork.show.plain("bloodwork could not use $path: $kind"))
                 2
             }
             std.Malformed { .. } | std.json.Bad { .. } | NotFound { .. } => {

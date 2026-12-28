@@ -10,9 +10,15 @@ pub struct Reader {
     priv no_condition: bool
     /// The place of a `<<` whose first half is read.
     priv halved: u64
+    /// How many values, types and statements the one that is read is inside.
+    priv depth: u64
 }
 
 const NONE: u64 = bloodwork.tree.NONE
+/// Each step inwards takes stack, here and in what walks the tree later. A long `a + b + c` makes a tall tree without a step inwards.
+const DEEPEST: u64 = 1000
+const TALLEST: u64 = 4000
+const SHALLOWER: str = "code that is less deeply nested"
 const ASSIGNS: [str; 16] = ["<<=", ">>=", ">>>=", "=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "&&=", "||=", "??=", "**="]
 const MODIFIERS: [str; 13] = ["public", "private", "protected", "static", "readonly", "abstract", "override", "declare", "async", "get", "set", "accessor", "export"]
 const ERASED: [str; 7] = ["public", "private", "protected", "readonly", "abstract", "override", "declare"]
@@ -55,6 +61,12 @@ fn Reader.take(mut r: Reader, text: str) -> bool {
 
 fn Reader.refuse(r: Reader, want: str) -> bloodwork.tokens.Refused { bloodwork.tokens.Refused { at: r.now().start, want: want.clone() } }
 
+/// One step inwards. Whoever calls this goes back out with `defer r.depth -= 1`.
+fn Reader.deeper(mut r: Reader) fails { bloodwork.tokens.Refused } {
+    if r.depth == DEEPEST { fail r.refuse(SHALLOWER) }
+    r.depth += 1
+}
+
 fn Reader.need(mut r: Reader, text: str) fails { bloodwork.tokens.Refused } {
     if !r.take(text) { fail r.refuse(text) }
 }
@@ -76,6 +88,7 @@ fn Reader.make(mut r: Reader, kind: bloodwork.tree.Kind, start: u64) -> u64 {
         first: NONE
         last: NONE
         next: NONE
+        height: 0
     })
     r.tree.nodes.len() - 1
 }
@@ -83,6 +96,7 @@ fn Reader.make(mut r: Reader, kind: bloodwork.tree.Kind, start: u64) -> u64 {
 fn Reader.adopt(mut r: Reader, parent: u64, kid: u64, role: bloodwork.tree.Role) {
     r.tree.nodes[kid].parent = parent
     r.tree.nodes[kid].role = role
+    r.tree.nodes[parent].height = std.num.max(r.tree.nodes[parent].height, r.tree.nodes[kid].height + 1)
     if r.tree.nodes[parent].first == NONE {
         r.tree.nodes[parent].first = kid
     } else {
@@ -185,6 +199,8 @@ fn Reader.inferred(mut r: Reader) fails { bloodwork.tokens.Refused } {
 }
 
 fn Reader.simple_type(mut r: Reader) fails { bloodwork.tokens.Refused } {
+    r.deeper()?
+    defer r.depth -= 1
     let t = r.now()
     if r.sees("infer") && r.peek(1).kind is .Word { return r.inferred()? }
     if r.sees("keyof") || r.sees("unique") || r.sees("readonly") || r.sees("asserts") {
@@ -241,6 +257,8 @@ fn Reader.simple_type(mut r: Reader) fails { bloodwork.tokens.Refused } {
 
 /// Unions, intersections and `A extends B ? C : D`.
 fn Reader.whole_type(mut r: Reader) fails { bloodwork.tokens.Refused } {
+    r.deeper()?
+    defer r.depth -= 1
     let _first = r.take("|") || r.take("&")
     r.simple_type()?
     while r.take("|") || r.take("&") { r.simple_type()? }
@@ -388,6 +406,8 @@ fn Reader.as_pattern(mut r: Reader, n: u64) {
 }
 
 fn Reader.assignment(mut r: Reader) -> u64 fails { bloodwork.tokens.Refused } {
+    r.deeper()?
+    defer r.depth -= 1
     let start = r.start()
     if r.arrow_ahead() { return r.arrow()? }
     if r.sees("yield") {
@@ -463,6 +483,8 @@ fn strength(op: str) -> u64 {
 }
 
 fn Reader.binary(mut r: Reader, above: u64) -> u64 fails { bloodwork.tokens.Refused } {
+    r.deeper()?
+    defer r.depth -= 1
     let start = r.start()
     let left = r.unary()?
     loop {
@@ -499,6 +521,8 @@ fn Reader.binary(mut r: Reader, above: u64) -> u64 fails { bloodwork.tokens.Refu
 }
 
 fn Reader.unary(mut r: Reader) -> u64 fails { bloodwork.tokens.Refused } {
+    r.deeper()?
+    defer r.depth -= 1
     let op = r.now()
     let text = r.tree.source[op.start..op.end].clone()
     let kind: Option<bloodwork.tree.Kind> = match text {
@@ -828,6 +852,8 @@ fn Reader.parameters(mut r: Reader) -> Vec<u64> fails { bloodwork.tokens.Refused
 
 /// A name or a pattern, with its type and its default.
 fn Reader.binding(mut r: Reader) -> u64 fails { bloodwork.tokens.Refused } {
+    r.deeper()?
+    defer r.depth -= 1
     let start = r.start()
     let _rest = r.take("...")
     let name = r.now()
@@ -1392,6 +1418,8 @@ fn Reader.worded(mut r: Reader) -> Option<u64> fails { bloodwork.tokens.Refused 
 }
 
 fn Reader.statement(mut r: Reader) -> u64 fails { bloodwork.tokens.Refused } {
+    r.deeper()?
+    defer r.depth -= 1
     let start = r.start()
     if r.sees("{") { return r.block()? }
     if r.take(";") { return r.make(.Statement, start) }
@@ -1407,9 +1435,14 @@ fn Reader.statement(mut r: Reader) -> u64 fails { bloodwork.tokens.Refused } {
 }
 
 pub fn read(source: str) -> bloodwork.tree.Tree fails { bloodwork.tokens.Refused } {
-    let r = Reader { tokens: bloodwork.tokens.read(source)?, at: 0, tree: bloodwork.tree.Tree.new(source), no_in: false, no_condition: false, halved: NONE }
+    let r = Reader { tokens: bloodwork.tokens.read(source)?, at: 0, tree: bloodwork.tree.Tree.new(source), no_in: false, no_condition: false, halved: NONE, depth: 0 }
     let kids: Vec<u64> = []
-    while !(r.now().kind is .End) { kids.push(r.statement()?) }
+    while !(r.now().kind is .End) {
+        let start = r.start()
+        let n = r.statement()?
+        if r.tree.nodes[n].height > TALLEST { fail bloodwork.tokens.Refused { at: start, want: SHALLOWER } }
+        kids.push(n)
+    }
     let root = r.make(.Part, 0)
     r.adopt_all(root, kids, .Other)
     r.tree.root = root

@@ -1,0 +1,1 @@
+{ "name": "bloodwork-self-inside", "private": true, "description": "The tests import a file far outside this folder, and the config puts a password in the environment." }

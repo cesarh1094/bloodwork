@@ -21,8 +21,6 @@ pub struct Setup {
     pub spots: Vec<bloodwork.pick.Spot>
     /// Say what tests depend on besides the code they import.
     pub remember: bool
-    /// What the project's Vitest or Jest config says about running a test, as JSON.
-    pub options: str
     pub settings: bloodwork.settings.Settings
     pub aliases: Vec<bloodwork.settings.Alias>
     /// What each `export *` gives, by index.
@@ -128,13 +126,15 @@ pub linear struct Host {
     priv live: Vec<std.sys.IoChild>
     priv inbox: std.bytes.Bytes
     priv setup: str
+    priv options: str
     priv number: u64
 }
 
 fn title(h: Host) -> str { bloodwork.runtime.title(h.runtime) ?? h.runtime }
 
 /// `setup` is the path of the note `Workshop.note` left.
-pub fn Host.new(runtime: str, setup: str, number: u64) -> Host {
+/// `options` is what the project's Vitest or Jest config says about running a test, as JSON. It may hold passwords, so it never goes to disk.
+pub fn Host.new(runtime: str, setup: str, options: str, number: u64) -> Host {
     Host {
         why: ""
         at: .None
@@ -145,6 +145,7 @@ pub fn Host.new(runtime: str, setup: str, number: u64) -> Host {
         live: Vec.new_linear()
         inbox: std.bytes.Bytes.new()
         setup: setup.clone()
+        options: options.clone()
         number
     }
 }
@@ -238,6 +239,8 @@ pub fn ask(mut h: Host, command: Command, timeout_ns: u64) -> Option<Reply> need
             h.why = "${title(h)} could not be started"
             return .None
         }
+        // When this fails the process is gone, and the next lines find out why.
+        try { h.live[0].write_all("${h.options}\n")? } catch { std.sys.IoError { .. } => {} }
         if receive(mut h, START_NS) is .None {
             examine(mut h)
             stop(mut h)

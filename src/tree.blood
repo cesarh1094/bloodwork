@@ -74,6 +74,8 @@ pub struct Node {
     pub first: u64
     pub last: u64
     pub next: u64
+    /// How many nodes there are below it, one inside the other.
+    pub height: u64
 }
 
 pub const NONE: u64 = 0xffff_ffff
