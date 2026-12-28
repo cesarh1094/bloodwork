@@ -115,13 +115,19 @@ No such config, or want something else here? Use `bloodwork.json`. What it says 
 | `mutate` | Where to plant bugs: files, folders, or `file.ts#name`. Default: all your tests import. |
 | `runtime` | What runs your tests: `"node"`, `"bun"` or `"deno"`. Default: `"node"`. |
 | `workers` | How many processes to use. Default: one for each processor, 8 at most. More can be too many for a database your tests share. |
-| `network` | Hosts the tests may reach. This machine is always allowed; `"*"` allows all. Other hosts are blocked. |
+| `network` | Hosts the tests may reach. This machine is always allowed; `"*"` allows all. [Other hosts are blocked](#what-the-network-block-covers). |
 | `replace` | Packages to swap for your own file: `{ "stripe": "test/stripe.ts" }`. |
 | `keepLoaded` | Slow files to load once per process instead of once per test file. |
 | `keepHooks` | `true` keeps `beforeAll` in place between bugs. For slow setup, such as a database. |
 | `onTimeout` | A file whose function frees what a stuck test still holds. |
 
 Use `--config other.json` for a second set. `paths` in `tsconfig.json` are followed.
+
+### What the network block covers
+
+It is there for accidents, such as a test that calls a real service. It covers your tests, the threads they start, and the Node, Bun and Deno programs they start.
+
+It does not cover other programs, such as `curl`, programs you start without passing on `process.env`, or what only Bun has: `Bun.fetch`, `Bun.SQL`, `Bun.redis` and `Bun.s3`.
 
 ## Use it from code
 

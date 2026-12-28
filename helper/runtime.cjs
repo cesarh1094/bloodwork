@@ -1,15 +1,14 @@
 const Module = require('node:module');
-const { dirname } = require('node:path');
+const { dirname, isAbsolute } = require('node:path');
 
 const { bun, deno } = process.versions;
 const plain = Module.prototype.require;
 
 /** Node and Deno load every file through `Module._load`. Bun never calls it, so it gets one that all files go through. */
 function loadOnBun(request, parent) {
-  return plain.call(
-    module,
-    Module.isBuiltin(request) ? request : Module._resolveFilename(request, parent)
-  );
+  const path = Module.isBuiltin(request) ? request : Module._resolveFilename(request, parent);
+  // What is in Bun itself has a name instead of a path. `network.cjs` puts guarded copies here.
+  return isAbsolute(path) || !require.cache[path] ? plain.call(module, path) : require.cache[path].exports;
 }
 
 if (bun) {

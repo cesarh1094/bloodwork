@@ -122,7 +122,7 @@ module.exports = function createModules({
   const resolve = (request, parent) => Module._resolveFilename(request, parent);
   const forget = (all) => {
     for (const path of Object.keys(Module._cache)) {
-      if (all ? !own.has(path) : isApp(path)) {
+      if (!own.has(path) && (all || isApp(path))) {
         delete Module._cache[path];
       }
     }

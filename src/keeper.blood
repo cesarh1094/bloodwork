@@ -1,0 +1,48 @@
+/// Cleans up after a run that is stopped halfway.
+namespace bloodwork.keeper
+
+/// It reads which processes run. When bloodwork ends, however that happens, there is nothing more to read, and it stops those that are left.
+const SCRIPT: str = r#"trap '' HUP INT TERM
+live=' '
+while read -r what pid; do
+  case $what in
+    started) live="$live$pid " ;;
+    ended) live="${live%% $pid *} ${live#* $pid }" ;;
+  esac
+done
+for pid in $live; do kill -s KILL -- "-$pid"; done 2>/dev/null
+[ -z "$1" ] || rm -rf -- "$1"
+"#
+
+/// Who must know which processes run, so none outlives bloodwork.
+pub service Keeper {
+    fn started(pid: u32);
+    fn ended(pid: u32);
+}
+
+/// A small shell next to bloodwork, because bloodwork cannot do anything itself when it is killed. `folder` is what it removes then, or empty.
+pub layer Keeper.Shell(folder: str): Keeper needs { std.sys.Process } {
+    let shell: std.sync.Mutex<Vec<std.sys.IoChild>> = open(folder)
+    defer close(move shell)
+    fn started(pid: u32) { shell.with { mut s => tell(mut s, "started $pid\n") } }
+    fn ended(pid: u32) { shell.with { mut s => tell(mut s, "ended $pid\n") } }
+}
+
+/// None when it cannot start. Tests can run without it.
+fn open(folder: str) -> std.sync.Mutex<Vec<std.sys.IoChild>> needs { std.sys.Process } {
+    let cmd = std.sys.command("/bin/sh")
+    for word in ["-c", SCRIPT, "bloodwork", folder.clone()] { std.sys.arg(mut cmd, word) }
+    let out = Vec.new_linear<std.sys.IoChild>()
+    try { out.push_linear(std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdout: .Null, stderr: .Null, own_group: true, ..std.sys.SpawnOptions.piped() })?) } catch { std.sys.IoError { .. } => {} }
+    std.sync.Mutex.new(move out)
+}
+
+fn close(move shell: std.sync.Mutex<Vec<std.sys.IoChild>>) needs { std.sys.Process } {
+    let left = std.sync.Mutex.into_inner(move shell)
+    Vec.drain_with(move left) { move c => std.sys.IoChild.abort(move c) }
+}
+
+fn tell(mut shell: Vec<std.sys.IoChild>, line: str) {
+    if shell.is_empty_linear() { return }
+    try { shell[0].write_all(line)? } catch { std.sys.IoError { .. } => {} }
+}

@@ -69,7 +69,7 @@ pub service Runs {
 }
 
 /// One worker's process. It starts with the first run, and `setup` is the path of the note `Workshop.note` left.
-pub layer Runs.Node(runtime: str, setup: str, options: str, number: u64): Runs needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+pub layer Runs.Node(runtime: str, setup: str, options: str, number: u64): Runs needs { std.sys.Process, std.sys.Clock, std.sys.Fs, bloodwork.keeper.Keeper } {
     let held: std.sync.Mutex<Session> = opened(runtime, setup, options, number)
     defer finish(move held)
     fn first(file: u64, path: str, cover: bool, retried: str) -> bloodwork.results.FirstRun { held.with { mut s => s.first(file, path, cover, retried) } }
@@ -97,19 +97,19 @@ linear struct Session {
 
 fn opened(runtime: str, setup: str, options: str, number: u64) -> std.sync.Mutex<Session> { std.sync.Mutex.new(Session { host: bloodwork.host.Host.new(runtime, setup, options, number), loaded: .None, stale: false, ran: false, repeat: Set.new(), last: (std.u64.MAX, 0), alike: [] }) }
 
-fn finish(move held: std.sync.Mutex<Session>) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+fn finish(move held: std.sync.Mutex<Session>) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, bloodwork.keeper.Keeper } {
     let Session { host, .. } = std.sync.Mutex.into_inner(move held)
     bloodwork.host.finish(move host)
 }
 
 /// Every command goes through here, so a process that is gone is never thought to hold a file.
-fn Session.ask(mut s: Session, command: bloodwork.host.Command, timeout_ns: u64) -> Option<bloodwork.host.Reply> needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+fn Session.ask(mut s: Session, command: bloodwork.host.Command, timeout_ns: u64) -> Option<bloodwork.host.Reply> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, bloodwork.keeper.Keeper } {
     let reply = bloodwork.host.ask(mut s.host, command, timeout_ns)
     if reply is .None { s.loaded = .None }
     reply
 }
 
-fn Session.doubt(mut s: Session, what: Doubt) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+fn Session.doubt(mut s: Session, what: Doubt) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, bloodwork.keeper.Keeper } {
     s.stale = true
     if what == .Process {
         bloodwork.host.restart(mut s.host)
@@ -119,7 +119,7 @@ fn Session.doubt(mut s: Session, what: Doubt) needs { std.sys.Process, std.sys.C
 
 fn limit_ms(c: Case) -> u64 { (if c.short { SHORT_MS } else { LIMIT_MS }) + 3 * (c.run_us + c.load_us) / 1000 }
 
-fn Session.send(mut s: Session, c: Case, command: bloodwork.host.Command) -> Outcome needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+fn Session.send(mut s: Session, c: Case, command: bloodwork.host.Command) -> Outcome needs { std.sys.Process, std.sys.Clock, std.sys.Fs, bloodwork.keeper.Keeper } {
     let most = if command.hitLimit > 0 { command.hitLimit } else { std.u64.MAX }
     let reply = s.ask(command, (limit_ms(c) + GRACE_MS) * 1_000_000)
     if command.on.len() > 1 { s.last = (std.u64.MAX, 0) }
@@ -141,7 +141,7 @@ fn Session.send(mut s: Session, c: Case, command: bloodwork.host.Command) -> Out
     }
 }
 
-fn Session.load(mut s: Session, c: Case, on: Vec<u64>) -> Outcome needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+fn Session.load(mut s: Session, c: Case, on: Vec<u64>) -> Outcome needs { std.sys.Process, std.sys.Clock, std.sys.Fs, bloodwork.keeper.Keeper } {
     if c.clean is .Process && s.loaded is .Some(_) { s.doubt(.Process) }
     s.loaded = .Some(c.file)
     s.stale = !on.is_empty()
@@ -149,13 +149,13 @@ fn Session.load(mut s: Session, c: Case, on: Vec<u64>) -> Outcome needs { std.sy
     s.send(c, bloodwork.host.Command { op: "load", file: c.path.clone(), on: on.clone(), hitLimit: c.hits * HITS_FACTOR, vendor: c.clean is .Vendor })
 }
 
-fn Session.open(mut s: Session, c: Case) -> Opened needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+fn Session.open(mut s: Session, c: Case) -> Opened needs { std.sys.Process, std.sys.Clock, std.sys.Fs, bloodwork.keeper.Keeper } {
     let is_used = s.loaded is .Some(file) && file == c.file && !s.stale && !(c.anew && s.ran)
     if !is_used && !(s.load(c, []) is .Passed(_)) { return .Broken }
     if !s.ran { .Fresh } else if s.repeat.contains(c.file) { .Proven } else { .InDoubt }
 }
 
-fn Session.run(mut s: Session, c: Case, on: Vec<u64>, tests: Vec<u64>, cases: str) -> Outcome needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+fn Session.run(mut s: Session, c: Case, on: Vec<u64>, tests: Vec<u64>, cases: str) -> Outcome needs { std.sys.Process, std.sys.Clock, std.sys.Fs, bloodwork.keeper.Keeper } {
     let outcome = s.send(c, bloodwork.host.Command { op: "run", on: on.clone(), tests: tests.clone(), cases: cases.clone(), hitLimit: c.hits * HITS_FACTOR, limitMs: limit_ms(c) })
     if s.ran && outcome is .Passed(_) { let _new = s.repeat.insert(c.file) }
     s.ran = true
@@ -170,14 +170,14 @@ pub fn both(first: Outcome, second: Outcome) -> Outcome {
     }
 }
 
-fn Session.fresh(mut s: Session, c: Case, on: Vec<u64>, tests: Vec<u64>) -> Outcome needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+fn Session.fresh(mut s: Session, c: Case, on: Vec<u64>, tests: Vec<u64>) -> Outcome needs { std.sys.Process, std.sys.Clock, std.sys.Fs, bloodwork.keeper.Keeper } {
     let loaded = s.load(c, on)
     let outcome = if loaded is .Passed(_) { s.run(c, on, tests, "") } else { loaded.clone() }
     s.stale = true
     both(loaded, outcome)
 }
 
-fn Session.first(mut s: Session, file: u64, path: str, cover: bool, retried: str) -> bloodwork.results.FirstRun needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+fn Session.first(mut s: Session, file: u64, path: str, cover: bool, retried: str) -> bloodwork.results.FirstRun needs { std.sys.Process, std.sys.Clock, std.sys.Fs, bloodwork.keeper.Keeper } {
     let run = bloodwork.results.FirstRun.new(retried)
     s.stale = true
     let was_roomy = s.host.roomy
