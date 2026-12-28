@@ -1,0 +1,39 @@
+name: retry
+
+# GitHub sometimes has no machine free and gives up on a job that never started. This starts such a job again.
+# A run with even one job that did start and failed is left alone.
+on:
+  workflow_run:
+    workflows: [checks, package, benchmarks]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  retry:
+    name: start again what never got a machine
+    if: github.event.workflow_run.run_attempt == 1 && contains(fromJSON('["failure", "cancelled"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN: ${{ github.event.workflow_run.id }}
+    steps:
+      - run: |
+          for try in 1 2 3 4 5; do
+            jobs=$(gh api "repos/$GH_REPO/actions/runs/$RUN/jobs?per_page=100" -q '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | .id')
+            [ -n "$jobs" ] || exit 0
+            for job in $jobs; do
+              if ! gh api "repos/$GH_REPO/check-runs/$job/annotations" -q '.[].message' | grep "not acquired by Runner"; then
+                echo "Job $job did start, or was stopped on purpose. Nothing to do."
+                exit 0
+              fi
+            done
+            echo "Try $try: starting again"
+            gh run rerun "$RUN" --failed
+            sleep 60
+            until [ "$(gh run view "$RUN" --json status -q .status)" = completed ]; do sleep 30; done
+          done
