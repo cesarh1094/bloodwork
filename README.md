@@ -42,10 +42,10 @@ Seconds for a first run of Rstest's own benchmark, on GitHub's Macs. Shorter is 
   <img alt="Seconds for a first run of six projects, for bloodwork, Rstest, Vitest and Jest. benchmarks/README.md has the same numbers in a table." src="benchmarks/speed-light.svg">
 </picture>
 
-- **Tests:** fastest in five of the six projects. Rstest wins the sixth, big index files, by 0.03 seconds.
-- **A real library:** the 5,151 tests of es-toolkit take 7 seconds. Rstest takes 28 and Vitest 41, with test files kept apart.
-- **Planted bugs:** about 3,300 in 1.5 minutes. Stryker takes 11, and agrees on every bug both tried.
-- **Random input:** 96 tests with 100,000 random values each take 3 seconds. Rstest takes 5 and Vitest 6.
+- **Tests:** fastest in five of the six projects. Rstest wins the sixth, big index files, by 0.1 seconds.
+- **A real library:** the 5,151 tests of es-toolkit take 7 seconds. Rstest takes 29 and Vitest 47, with test files kept apart.
+- **Planted bugs:** about 3,300 in 1.4 minutes. Stryker takes 13, and agrees on every bug both tried.
+- **Random input:** 96 tests with 100,000 random values each take 3 seconds. Rstest and Vitest take 7.
 
 [All numbers, what to doubt, and how to run it yourself](benchmarks/README.md).
 
