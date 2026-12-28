@@ -42,10 +42,10 @@ Seconds for a first run of Rstest's own benchmark, on GitHub's Macs. Shorter is 
   <img alt="Seconds for a first run of six projects, for bloodwork, Rstest, Vitest and Jest. benchmarks/README.md has the same numbers in a table." src="benchmarks/speed-light.svg">
 </picture>
 
-- **Tests:** fastest in five of the six projects. Rstest wins the sixth, big index files, by 0.1 seconds.
-- **A real library:** the 5,151 tests of es-toolkit take 7 seconds. Rstest takes 29 and Vitest 47, with test files kept apart.
-- **Planted bugs:** about 3,300 in 1.4 minutes. Stryker takes 13, and agrees on every bug both tried.
-- **Random input:** 96 tests with 100,000 random values each take 3 seconds. Rstest and Vitest take 7.
+- **Tests:** fastest in all six projects.
+- **A real library:** the 5,151 tests of es-toolkit take 7 seconds. Rstest takes 25 and Vitest 34, with test files kept apart.
+- **Planted bugs:** about 3,300 in 1.4 minutes. Stryker takes 10, and agrees on every bug both tried.
+- **Random input:** 96 tests with 100,000 random values each take 4 seconds. Rstest and Vitest take 9.
 
 [All numbers, what to doubt, and how to run it yourself](benchmarks/README.md).
 
@@ -130,7 +130,7 @@ From any language, run `bloodwork --json` or `bloodwork mutate --json` and read 
 From Blood, add the package and call it. [`src/api.blood`](src/api.blood) is the whole API:
 
 ```sh
-blood pkg add github:cesarh1094/bloodwork@v0.7.0 --caps Fs,Process,Clock,Stdio,Scheduler
+blood pkg add github:cesarh1094/bloodwork@v0.7.1 --caps Fs,Process,Clock,Stdio,Scheduler
 ```
 
 `--caps` lets it read files and start Node. Blood packages may do neither unless you say so.
@@ -217,9 +217,9 @@ node same-as-fresh.cjs                  # a remembered answer is the one it woul
 ./same-in-runtime.sh bun                # its own tests, in Bun or Deno
 ```
 
-GitHub runs all of this on every push, on macOS and Linux.
+GitHub runs all of this on every pull request, on macOS and Linux.
 
-To release, change the version in `package.blood`, `src/main.blood`, `npm/package.json` and above, and push a tag like `v0.7.0`. GitHub builds and tries the package, and uploads it to npm. Nobody can install it until a maintainer approves it there. Approve only a release you started.
+To release, change the version in `package.blood`, `src/main.blood`, `npm/package.json` and above, and push a tag like `v0.7.1`. GitHub builds and tries the package, and uploads it to npm. Nobody can install it until a maintainer approves it there. Approve only a release you started.
 
 ## Credit
 

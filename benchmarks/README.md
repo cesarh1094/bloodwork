@@ -3,7 +3,7 @@
 bloodwork next to other tools, doing the same work on the same machine. Every tool had to pass the same tests, or its row says how many failed.
 
 <!-- machine -->
-Measured on 2026-12-27 on GitHub's Macs (Apple M1 (Virtual), 3 processors), Node 26.13.0. Raw numbers: [run 1](https://github.com/cesarh1094/bloodwork/actions/runs/52188784003). bloodwork 0.7.0, Rstest 1.0.0, Vitest 5.2.0-beta.3, Jest 30.5.2.
+Measured on 2026-12-28 on GitHub's Macs (Apple M1 (Virtual), 3 processors), Node 26.13.0. Raw numbers: [run 1](https://github.com/cesarh1094/bloodwork/actions/runs/52206583168). bloodwork 0.7.1, Rstest 1.0.0, Vitest 5.2.0-beta.3, Jest 30.5.2.
 <!-- end -->
 
 "First run" starts with nothing saved from before. Each number is the middle one of 5 runs, planted bugs 1 run. **Bold** is the best in its row.
@@ -19,19 +19,19 @@ Measured on 2026-12-27 on GitHub's Macs (Apple M1 (Virtual), 3 processors), Node
 
 Shorter is faster. Compare bars inside one project only.
 
-Rstest wins one of the six, by 0.1 seconds: big index files. There, one `index.ts` passes on 3,200 files. Both tools load only the ones a test asks for.
+In "Big index files", one `index.ts` passes on 3,200 files. bloodwork and Rstest load only the ones a test asks for.
 
 **First run**
 
 <!-- cold -->
 | Seconds | bloodwork | Rstest vmForks | Rstest | Vitest vmForks | Vitest | Jest + SWC |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Many files | **1.02** | 3.64 | 16.9 | 8.27 | 25.3 | 5.18 |
-| Many modules | **0.80** | 1.66 | 2.87 | 5.41 | 7.57 | 4.76 |
-| Big index files | 0.54 | **0.44** | 1.03 | 9.35 | 7.35 | 7.38 |
-| Backend | **0.47** | 0.97 | 1.63 | 1.34 | 2.04 | 1.22 |
-| Small project | **0.18** | 0.41 | 0.44 | 0.54 | 0.66 | 0.54 |
-| Tiny project | **0.18** | 0.37 | 0.33 | 0.56 | 0.38 | 0.48 |
+| Many files | **1.31** | 4.25 | 20.6 | 10.5 | 33.9 | 6.81 |
+| Many modules | **0.75** | 1.62 | 2.84 | 5.44 | 6.38 | 4.68 |
+| Big index files | **0.35** | 0.79 | 1.27 | 15.5 | 10.3 | 11.5 |
+| Backend | **0.54** | 0.91 | 1.47 | 1.21 | 2.69 | 1.31 |
+| Small project | **0.16** | 0.31 | 0.42 | 0.44 | 0.48 | 0.38 |
+| Tiny project | **0.28** | 0.42 | 0.39 | 0.63 | 0.60 | 0.66 |
 <!-- end -->
 
 <details>
@@ -42,12 +42,12 @@ Rstest wins one of the six, by 0.1 seconds: big index files. There, one `index.t
 <!-- warm -->
 | Seconds | bloodwork | Rstest vmForks | Rstest | Vitest vmForks | Vitest | Jest + SWC |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Many files | **1.01** | 4.06 | 18.2 | 7.88 | 29.1 | 4.95 |
-| Many modules | **0.75** | 2.24 | 3.59 | 4.20 | 7.98 | 3.11 |
-| Big index files | **0.52** | 0.54 | 1.01 | 5.93 | 6.20 | 4.44 |
-| Backend | **0.45** | 1.15 | 1.69 | 1.36 | 2.23 | 1.27 |
-| Small project | **0.18** | 0.41 | 0.52 | 0.57 | 0.60 | 0.28 |
-| Tiny project | **0.17** | 0.35 | 0.30 | 0.43 | 0.36 | 0.26 |
+| Many files | **1.19** | 4.45 | 20.6 | 9.29 | 33.9 | 6.01 |
+| Many modules | **0.63** | 1.54 | 2.69 | 2.99 | 5.45 | 2.23 |
+| Big index files | **0.39** | 0.63 | 1.40 | 7.72 | 8.38 | 7.16 |
+| Backend | **0.38** | 0.94 | 1.57 | 1.29 | 1.83 | 1.08 |
+| Small project | **0.15** | 0.30 | 0.36 | 0.36 | 0.45 | 0.24 |
+| Tiny project | **0.20** | 0.38 | 0.32 | 0.49 | 0.51 | 0.36 |
 <!-- end -->
 
 **Most memory in use, first run**
@@ -55,12 +55,12 @@ Rstest wins one of the six, by 0.1 seconds: big index files. There, one `index.t
 <!-- memory -->
 | MB | bloodwork | Rstest vmForks | Rstest | Vitest vmForks | Vitest | Jest + SWC |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Many files | 242 | 422 | **201** | 521 | 213 | 455 |
-| Many modules | 289 | 437 | **231** | 625 | 431 | 561 |
-| Big index files | 287 | 158 | **133** | 1027 | 738 | 1098 |
-| Backend | **150** | 312 | 153 | 323 | 183 | 378 |
-| Small project | **93** | 127 | 118 | 158 | 142 | 134 |
-| Tiny project | **60** | 122 | 106 | 154 | 131 | 118 |
+| Many files | 241 | 425 | **198** | 497 | 216 | 460 |
+| Many modules | 292 | 430 | **237** | 636 | 427 | 563 |
+| Big index files | 141 | 157 | **130** | 1099 | 746 | 1093 |
+| Backend | **149** | 308 | 153 | 318 | 183 | 369 |
+| Small project | **71** | 132 | 114 | 158 | 136 | 135 |
+| Tiny project | **51** | 126 | 108 | 149 | 131 | 119 |
 <!-- end -->
 
 **With nothing kept apart, first run**
@@ -70,12 +70,12 @@ Vitest and Rstest can let test files share everything. That is their fastest set
 <!-- shared -->
 | Seconds | bloodwork | Rstest, nothing kept apart | Vitest, nothing kept apart |
 | --- | ---: | ---: | ---: |
-| Many files | **1.02** | 2.81 | 1.56 |
-| Many modules | **0.80** | 0.99 | 1.74 |
-| Big index files | 0.54 | **0.39** | 3.08 |
-| Backend | **0.47** | 0.66 | 0.74 |
-| Small project | **0.18** | 0.35 | 0.39 |
-| Tiny project | **0.18** | 0.31 | 0.36 |
+| Many files | **1.31** | 3.15 | 2.31 |
+| Many modules | **0.75** | 0.93 | 1.33 |
+| Big index files | **0.35** | 0.68 | 4.75 |
+| Backend | **0.54** | 0.66 | 0.78 |
+| Small project | **0.16** | 0.27 | 0.31 |
+| Tiny project | **0.28** | 0.45 | 0.42 |
 <!-- end -->
 
 </details>
@@ -93,11 +93,11 @@ All tests of [es-toolkit](https://github.com/toss/es-toolkit) 1.54.0, in 702 fil
 <!-- library -->
 |  | First run | Second run | Processor time | Passed |
 | --- | ---: | ---: | ---: | ---: |
-| bloodwork | 7.15 s | 5.31 s | 9.1 s | 5151 |
-| Vitest | 47.0 s | 45.0 s | 131.9 s | 5151 |
-| Vitest, nothing kept apart | 9.60 s | 7.95 s | 10.7 s | 5141, 10 fail |
-| Rstest | 29.4 s | 29.6 s | 75.0 s | 5151 |
-| Rstest, nothing kept apart | 8.62 s | 8.68 s | 11.9 s | 5146, 5 fail |
+| bloodwork | 6.57 s | 5.22 s | 6.6 s | 5151 |
+| Vitest | 33.9 s | 32.2 s | 89.8 s | 5151 |
+| Vitest, nothing kept apart | 7.90 s | 6.99 s | 8.0 s | 5147, 4 fail |
+| Rstest | 24.6 s | 25.0 s | 55.6 s | 5151 |
+| Rstest, nothing kept apart | 7.55 s | 7.59 s | 8.7 s | 5150, 1 fail |
 <!-- end -->
 
 Nine more test files are left out: seven that one of the tools cannot run, and two that time a real wait and can fail in any tool. [`own.mjs`](own.mjs) names each one, with the reason.
@@ -109,11 +109,11 @@ Nine more test files are left out: seven that one of the tools cannot run, and t
 <!-- random -->
 |  | First run | Second run | Processor time | Passed |
 | --- | ---: | ---: | ---: | ---: |
-| bloodwork | 3.23 s | 3.23 s | 12.3 s | 96 |
-| Vitest | 6.89 s | 6.82 s | 20.9 s | 96 |
-| Vitest, nothing kept apart | 6.18 s | 6.00 s | 17.3 s | 96 |
-| Rstest | 6.65 s | 6.64 s | 20.2 s | 96 |
-| Rstest, nothing kept apart | 6.09 s | 6.13 s | 17.1 s | 96 |
+| bloodwork | 4.19 s | 4.19 s | 16.1 s | 96 |
+| Vitest | 8.72 s | 8.70 s | 27.0 s | 96 |
+| Vitest, nothing kept apart | 7.80 s | 7.68 s | 22.4 s | 96 |
+| Rstest | 8.61 s | 8.50 s | 25.9 s | 96 |
+| Rstest, nothing kept apart | 7.75 s | 7.87 s | 22.3 s | 96 |
 <!-- end -->
 
 ## Planted bugs
@@ -123,8 +123,8 @@ Nine more test files are left out: seven that one of the tools cannot run, and t
 <!-- bugs -->
 |  | Time | Bugs | Caught |
 | --- | ---: | ---: | ---: |
-| bloodwork | 82 s | 3264 | 2751 |
-| Stryker with Vitest | 12 min 59 s | 3462 | 2913 |
+| bloodwork | 83 s | 3264 | 2751 |
+| Stryker with Vitest | 9 min 57 s | 3462 | 2913 |
 
 Both tried 3,232 of the same bugs, and gave the same answer for 3,232 of them.
 <!-- end -->
