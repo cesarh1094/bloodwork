@@ -32,6 +32,10 @@ struct Work {
     /// The calls that `lift_vitest` moves, so any other one is out of place.
     lifted: Set<u64>
     refused: Option<bloodwork.tokens.Refused>
+    /// For each `import * as a`, the names it is asked for as `a.name`.
+    stars: Map<str, Set<str>>
+    /// Those that are used in any other way, so all of their names may be.
+    whole: Set<str>
 }
 
 fn Work.put(mut w: Work, start: u64, end: u64, text: str) { w.edits.push(bloodwork.tree.Edit { start, end, text: text.clone() }) }
@@ -136,6 +140,15 @@ fn refer(t: bloodwork.tree.Tree, n: u64, mut w: Work) {
         return
     }
     let _new = w.used.insert(name.clone())
+    if w.stars.lookup(name) is .Some(asked) {
+        if parent.kind is .Member && !parent.flag && node.role is .Object {
+            let more = asked.clone()
+            let _new = more.insert(t.text(t.kids(node.parent)[1]))
+            w.stars.insert(name.clone(), more)
+        } else {
+            let _new = w.whole.insert(name.clone())
+        }
+    }
     if found.is_empty() { return }
     if is_shorthand {
         w.insert(node.end, ": $found")
@@ -317,9 +330,10 @@ fn listed(names: Vec<str>) -> str { std.text.join([", \"$n\"" for n in names], "
 
 /// Passes names on from another file. That one loads when somebody asks for them, if its package allows it.
 fn pass(from: str, load: str, names: Vec<bloodwork.tree.Binding>) -> str {
-    let pairs = std.text.join(["\"${b.inner}\": \"${b.outer}\"" for b in names], ", ")
-    "__pass(module, $from, (name) => $load, { $pairs });"
+    "__pass(module, $from, (name) => $load, { ${pairs(names)} });"
 }
+
+fn pairs(names: Vec<bloodwork.tree.Binding>) -> str { std.text.join(["\"${b.inner}\": \"${b.outer}\"" for b in names], ", ") }
 
 fn write_enums(t: bloodwork.tree.Tree, mut w: Work) {
     for e in t.enums {
@@ -368,11 +382,17 @@ fn write_imports(t: bloodwork.tree.Tree, interop: bool, exported: Set<str>, mut 
         let from = m.from.clone()
         let used = [b.outer.clone() for b in m.names if w.used.contains(b.inner) || exported.contains(b.inner)]
         let kept = m.bare || !used.is_empty() || w.used.contains(m.star) || w.used.contains(m.required) || exported.contains(m.star) || exported.contains(m.required)
-        if kept && (m.bare || !m.star.is_empty() || !m.required.is_empty()) { left.push(bloodwork.face.whole(unquoted(from))) }
-        for name in used { left.push(bloodwork.face.Use { path: unquoted(from), name: name.clone() }) }
+        let asked: Vec<str> = []
+        if !m.star.is_empty() && !w.whole.contains(m.star) && !exported.contains(m.star) {
+            for name in (w.stars.lookup(m.star) ?? Set.new()).items_view() { if !used.contains(name) { asked.push(name.clone()) } }
+            for name in used { asked.push(name.clone()) }
+        }
+        if kept && (m.bare || (!m.star.is_empty() && asked.is_empty()) || !m.required.is_empty()) { left.push(bloodwork.face.whole(unquoted(from))) }
+        for name in if asked.is_empty() { used.clone() } else { asked.clone() } { left.push(bloodwork.face.Use { path: unquoted(from), name: name.clone() }) }
         let name = alias(from, i)
         let from_vitest = unquoted(from) == VITEST
-        let loaded = load(from, "", w.waits && !from_vitest, w.require)
+        let names = if from_vitest || asked.is_empty() { "" } else { "${listed(["*"])}${listed(asked)}" }
+        let loaded = load(from, names, w.waits && !from_vitest, w.require)
         let text = if !kept || (unquoted(from) == TEST_GLOBALS) {
             ""
         } else if m.bare {
@@ -406,7 +426,26 @@ pub fn exported(t: bloodwork.tree.Tree, e: bloodwork.tree.Export) -> Set<str> {
     names
 }
 
+/// Whether all this file does is give names of other files, each one by name.
+fn only_passes(t: bloodwork.tree.Tree) -> bool {
+    !t.exports.is_empty() && t.imports.is_empty() && t.enums.is_empty() && t.kids(t.root).all({ n => t.nodes[n].kind is .Opaque }) && t.exports.all({ e => !e.from.is_empty() && (e.kind is .Listed || !e.star.is_empty()) })
+}
+
+/// One line of an index, as `__index` takes it. The number says how to wrap the file: not, with `__default`, or with `__star`.
+fn line(e: bloodwork.tree.Export, interop: bool) -> str {
+    let names = e.names.clone()
+    if !e.star.is_empty() { names.push(bloodwork.tree.Binding { outer: "", inner: e.star.clone() }) }
+    let wrap = if !interop || !(exports_default(names) || !e.star.is_empty()) { "0" } else if names.any({ b => b.outer != "default" }) { "2" } else { "1" }
+    "[${e.from}, $wrap, { ${pairs(names)} }]"
+}
+
 fn write_exports(t: bloodwork.tree.Tree, interop: bool, own: Set<str>, mut uses: Vec<bloodwork.face.Use>, mut w: Work) {
+    if only_passes(t) && !w.waits {
+        for e in t.exports { w.put(e.start, e.end, "") }
+        let lines = [line(e, interop) for e in t.exports if !e.names.is_empty() || !e.star.is_empty()]
+        w.first.push("__index(module, ${w.require}, () => [${std.text.join(lines, ", ")}]);")
+        return
+    }
     let functions: Set<str> = Set.new()
     for kid in t.kids(t.root) { if is_function(t, kid) { let _new = functions.insert(t.mark(kid)) } }
     let later: Vec<str> = []
@@ -546,6 +585,8 @@ pub fn from_tree(t: bloodwork.tree.Tree, interop: bool) -> Output fails { bloodw
         inside: 0
         lifted: Set.new()
         refused: .None
+        stars: Map.new()
+        whole: Set.new()
     }
     for name in ["vi", "vitest"] { if !own.contains(name) { let _new = w.vi.insert(name.clone()) } }
     for i in 0..t.imports.len() {
@@ -557,7 +598,10 @@ pub fn from_tree(t: bloodwork.tree.Tree, interop: bool) -> Output fails { bloodw
             w.names.insert(b.inner.clone(), value)
             if unquoted(m.from) == VITEST && (b.outer == "vi" || b.outer == "vitest") { let _new = w.vi.insert(b.inner.clone()) }
         }
-        if !m.star.is_empty() { w.names.insert(m.star.clone(), "") }
+        if !m.star.is_empty() {
+            w.names.insert(m.star.clone(), "")
+            w.stars.insert(m.star.clone(), Set.new())
+        }
         if !m.required.is_empty() { w.names.insert(m.required.clone(), "") }
     }
     let listed: Set<str> = Set.new()

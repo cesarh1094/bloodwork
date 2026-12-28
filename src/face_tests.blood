@@ -12,5 +12,6 @@ test "a file uses the names it imports, and not those that are only types" {
 
 test "a path that also stands in another place means the whole file" {
     assert uses("import { a } from './b';\njest.mock('./b');\na();")? == "./b a, ./b"
-    assert uses("import * as all from './b';\nimport './c';\nall.a();")? == "./b, ./c"
+    assert uses("import * as all from './b';\nimport './c';\nall.a();")? == "./b a, ./c"
+    assert uses("import * as all from './b';\nall.a(all);")? == "./b"
 }

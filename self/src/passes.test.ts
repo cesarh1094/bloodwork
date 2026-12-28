@@ -1,5 +1,7 @@
 import { one } from './loud';
 import { Animal, rate } from './quiet';
+import * as quiet from './quiet';
+import * as owner from './quiet/owner';
 
 declare global {
   var loaded: string[] | undefined;
@@ -9,7 +11,16 @@ const early = globalThis.loaded;
 describe('an index that passes on names', () => {
   it('loads what is used before the tests start, and nothing else', () => {
     expect(rate).toBe(5);
-    expect(early).toEqual(['two', 'rate']);
+    expect(early).toEqual(['two', 'rate', 'late']);
+  });
+
+  it('loads only what is used of `import * as` too', () => {
+    expect(quiet.twice(2)).toBe(4);
+  });
+
+  it('loads all of it for a function that gets it as `this`', () => {
+    expect(early).toContain('late');
+    expect(owner.ownLabel()).toBe('late');
   });
 
   it('may have files that need each other', () => {
