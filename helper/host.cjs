@@ -23,7 +23,16 @@ const root = process.cwd();
 const { settings, details, name, spots, remember, ...built } = JSON.parse(
   fs.readFileSync(process.argv[2], 'utf8')
 );
-const options = JSON.parse(built.options);
+/** The first line that comes in. It may hold passwords, so it is in no file. */
+function firstLine() {
+  const parts = [];
+  do {
+    const bytes = Buffer.alloc(1 << 16);
+    parts.push(bytes.subarray(0, fs.readSync(0, bytes)));
+  } while (parts.at(-1).length && parts.at(-1).at(-1) !== 10);
+  return Buffer.concat(parts).toString();
+}
+const options = JSON.parse(firstLine());
 const onCi = !['', '0', 'false', undefined].includes(process.env.CI);
 const realSetTimeout = setTimeout;
 const { writeSync } = fs;

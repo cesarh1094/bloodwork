@@ -62,7 +62,7 @@ fn place(line: str) -> Option<Place> {
 
 /// The line that failed, between its neighbors.
 fn excerpt(p: Place) -> Vec<str> needs { std.sys.Fs } {
-    let text = try { std.sys.Fs.read_text(p.path)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }
+    let text = bloodwork.show.plain(try { std.sys.Fs.read_text(p.path)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => "" })
     let lines = text.lines()
     if p.line > lines.len() { return [] }
     let from = std.num.max(p.line, 2) - 1

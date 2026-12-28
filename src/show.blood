@@ -4,6 +4,25 @@ const WIDTH: u64 = 60
 
 pub fn seconds(ms: u64) -> str { "${ms / 1000}.${ms % 1000 / 100} s" }
 
+/// Without what a terminal takes as a command, such as a color or a new title. Test names and messages may hold anything.
+pub fn plain(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let at: u64 = 0
+    while at < text.len() {
+        let c = text.byte(at)
+        let is_c1 = c == 0xc2 && at + 1 < text.len() && text.byte(at + 1) < 0xa0
+        if c == 0x1b && at + 1 < text.len() && text.byte(at + 1) == '[' {
+            at += 2
+            while at < text.len() && text.byte(at) >= 0x20 && text.byte(at) < 0x40 { at += 1 }
+            if at < text.len() && text.byte(at) >= 0x40 && text.byte(at) < 0x7f { at += 1 }
+        } else {
+            if (c >= 0x20 && c != 0x7f && !is_c1) || c == '\n' || c == '\t' { out.push_byte(c) }
+            at += if is_c1 { 2 } else { 1 }
+        }
+    }
+    out.to_str() ?? ""
+}
+
 fn indented(text: str) -> str { text.replace("\n", "\n    ") }
 
 /// One line, short enough to read.
@@ -13,6 +32,24 @@ pub fn brief(text: str) -> str {
     let end = WIDTH
     while !line.is_char_boundary(end) { end -= 1 }
     "${line[0..end]}.."
+}
+
+/// The same report, safe to show at a terminal.
+pub fn safe_tests(r: bloodwork.TestReport) -> bloodwork.TestReport {
+    let files = [bloodwork.TestFile {
+        path: plain(f.path)
+        failures: [bloodwork.Failure { name: plain(x.name), message: plain(x.message) } for x in f.failures]
+        retried: plain(f.retried)
+        ..f.clone()
+    } for f in r.files]
+    bloodwork.TestReport { files, ..r.clone() }
+}
+
+/// The same report, safe to show at a terminal.
+pub fn safe_mutants(r: bloodwork.MutationReport) -> bloodwork.MutationReport {
+    let mutants = [bloodwork.Mutant { file: plain(m.file), original: plain(m.original), replacement: plain(m.replacement), ..m.clone() } for m in r.mutants]
+    let skipped = [bloodwork.Skipped { path: plain(s.path), why: plain(s.why), ..s.clone() } for s in r.skipped]
+    bloodwork.MutationReport { mutants, skipped, ..r.clone() }
 }
 
 /// A test report for people.

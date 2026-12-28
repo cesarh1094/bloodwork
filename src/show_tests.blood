@@ -1,0 +1,7 @@
+namespace bloodwork.show
+
+test "nothing in the name of a test can steer the terminal" {
+    assert plain("a\u{1b}]0;title\u{7}b\u{1b}[2Jc\u{1b}[1;31mred\u{1b}[0m") == "a]0;titlebcred"
+    assert plain("é漢 🎉\n\tok\r\u{9b}2J\u{7f}") == "é漢 🎉\n\tok2J"
+    assert plain("\u{1b}[\n\u{1b}[é\u{1b}") == "\né"
+}

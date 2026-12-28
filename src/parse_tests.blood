@@ -1,0 +1,35 @@
+namespace bloodwork.parse
+
+struct Level {
+    /// Where these stand in the code.
+    lead: str
+    /// What opens one more level, what stands in the middle, and what closes the level again.
+    ways: Vec<(str, str, str)>
+}
+
+fn levels() -> Vec<Level> {
+    [
+        Level { lead: "x=", ways: [
+            ("(", "1", ")"), ("[", "", "]"), ("{a:", "1", "}"), ("f(", "", ")"), ("a[", "0", "]"), ("new a(", "", ")"), ("(a=", "1", ")=>1"), ("`$${", "1", "}`"), ("class{a=", "1", "}"), ("function(){a=", "1", "}"),
+            ("()=>", "1", ""), ("a?b:", "1", ""), ("a=", "1", ""), ("!", "1", ""), ("<a>", "1", ""), ("1**", "1", ""), ("1+", "1", ""), ("a&&", "1", ""), ("", "a", ".b"), ("", "a", "()"), ("", "a", " as b"),
+        ] },
+        Level { lead: "", ways: [("{", "", "}"), ("if(a)", "1", ""), ("if(a){}else ", "1", ""), ("for(;;)", "1", ""), ("a:", "1", ""), ("switch(a){case 1:", "", "}"), ("function f(){", "", "}")] },
+        Level { lead: "type X=", ways: [("keyof ", "b", ""), ("b<", "c", ">"), ("()=>", "b", ""), ("a extends b?c:", "d", "")] },
+        Level { lead: "let ", ways: [("[", "a", "]"), ("{a:", "b", "}")] },
+    ]
+}
+
+fn why_not(lead: str, way: (str, str, str), depth: u64) -> str {
+    try {
+        let _tree = read("$lead${way.0.repeat(depth)}${way.1}${way.2.repeat(depth)};")?
+        "$lead${way.0}${way.2} is read"
+    } catch { bloodwork.tokens.Refused { want, .. } => "$lead${way.0}${way.2} $want" }
+}
+
+test "code that goes too deep is refused, and never stops the program" {
+    for l in levels() { for way in l.ways { assert why_not(l.lead, way, 20_000) == "${l.lead}${way.0}${way.2} $SHALLOWER" } }
+}
+
+test "code as deep as people write it is read" {
+    for l in levels() { for way in l.ways { assert why_not(l.lead, way, 100) == "${l.lead}${way.0}${way.2} is read" } }
+}

@@ -129,6 +129,13 @@ jobs:
           bloodwork > "$RUNNER_TEMP/clash.txt"
           grep "^3 passed, 0 failed" "$RUNNER_TEMP/clash.txt"
           grep FLAKY "$RUNNER_TEMP/clash.txt"
+      - name: A run writes only in its own folder, and no password from the config
+        working-directory: self/inside/1/2/3/4/5/app
+        run: |
+          bloodwork | grep "^2 passed, 0 failed"
+          bloodwork mutate ../../../../../../price.ts | grep "2 of 2 bugs"
+          [ -z "$(git status --porcelain ../../../../../..)" ]
+          grep -r made-up-password node_modules && exit 1 || true
       - name: What it keeps between runs never hides a change
         run: checks/same-after-changes.sh
       - name: A remembered answer is the one it would find now

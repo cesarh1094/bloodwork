@@ -115,7 +115,7 @@ fn sum(numbers: Vec<u64>) -> u64 { numbers.fold(0, { (a: u64, b: u64) -> u64 => 
 pub fn all(o: bloodwork.Options) -> bloodwork.TestReport needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, bloodwork.Problem } {
     let started = std.sys.Clock.now()
     let w = bloodwork.workshop.open(o.settings)?
-    if o.progress && !w.unused.is_empty() { std.sys.Stdio.eprintln(w.unused) }
+    if o.progress && !w.unused.is_empty() { std.sys.Stdio.eprintln(bloodwork.show.plain(w.unused)) }
     let (tests, spots) = choose(w.settings.tests, o.only)?
     let _reached = w.stock(tests, false)?
     by_time(mut tests)
@@ -128,10 +128,10 @@ pub fn all(o: bloodwork.Options) -> bloodwork.TestReport needs { std.sys.Process
         if o.live { tasks.push_linear(fork { watch(queue, total) }) }
         scope {
             let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-            for i in 1..=count { workers.push_linear(fork { provide { bloodwork.runs.Runs.Node(w.settings.runtime, setup, i) } { work(queue) } }) }
+            for i in 1..=count { workers.push_linear(fork { provide { bloodwork.runs.Runs.Node(w.settings.runtime, setup, w.options, i) } { work(queue) } }) }
             Vec.drain_with(move workers) { move task => std.tasks.Task.join_ok(move task) }
         }
-        provide { bloodwork.runs.Runs.Node(w.settings.runtime, setup, 1) } { again(queue) }
+        provide { bloodwork.runs.Runs.Node(w.settings.runtime, setup, w.options, 1) } { again(queue) }
         Vec.drain_with(move tasks) { move task => std.tasks.Task.join_ok(move task) }
     }
     let Queue { files, .. } = std.sync.Mutex.into_inner(move queue)

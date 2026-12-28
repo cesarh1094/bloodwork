@@ -69,8 +69,8 @@ pub service Runs {
 }
 
 /// One worker's process. It starts with the first run, and `setup` is the path of the note `Workshop.note` left.
-pub layer Runs.Node(runtime: str, setup: str, number: u64): Runs needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
-    let held: std.sync.Mutex<Session> = opened(runtime, setup, number)
+pub layer Runs.Node(runtime: str, setup: str, options: str, number: u64): Runs needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let held: std.sync.Mutex<Session> = opened(runtime, setup, options, number)
     defer finish(move held)
     fn first(file: u64, path: str, cover: bool, retried: str) -> bloodwork.results.FirstRun { held.with { mut s => s.first(file, path, cover, retried) } }
     fn open(c: Case) -> Opened { held.with { mut s => s.open(c) } }
@@ -95,7 +95,7 @@ linear struct Session {
     alike: Vec<u64>
 }
 
-fn opened(runtime: str, setup: str, number: u64) -> std.sync.Mutex<Session> { std.sync.Mutex.new(Session { host: bloodwork.host.Host.new(runtime, setup, number), loaded: .None, stale: false, ran: false, repeat: Set.new(), last: (std.u64.MAX, 0), alike: [] }) }
+fn opened(runtime: str, setup: str, options: str, number: u64) -> std.sync.Mutex<Session> { std.sync.Mutex.new(Session { host: bloodwork.host.Host.new(runtime, setup, options, number), loaded: .None, stale: false, ran: false, repeat: Set.new(), last: (std.u64.MAX, 0), alike: [] }) }
 
 fn finish(move held: std.sync.Mutex<Session>) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
     let Session { host, .. } = std.sync.Mutex.into_inner(move held)
