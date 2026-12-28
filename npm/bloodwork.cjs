@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-const { spawnSync } = require('node:child_process');
+const { spawn } = require('node:child_process');
 const { existsSync } = require('node:fs');
+const { signals } = require('node:os').constants;
 const { join } = require('node:path');
 
 const machine = `${process.platform}-${process.arch}`;
@@ -12,10 +13,12 @@ if (!existsSync(program)) {
   );
   process.exit(2);
 }
-const { status, error } = spawnSync(program, process.argv.slice(2), {
-  stdio: 'inherit'
-});
-if (error) {
-  console.error(`bloodwork could not start: ${error.message}`);
+const child = spawn(program, process.argv.slice(2), { stdio: 'inherit' });
+for (const signal of ['SIGHUP', 'SIGINT', 'SIGTERM']) {
+  process.on(signal, () => child.kill(signal));
 }
-process.exit(status ?? 2);
+child.on('error', (error) => {
+  console.error(`bloodwork could not start: ${error.message}`);
+  process.exit(2);
+});
+child.on('exit', (status, signal) => process.exit(status ?? 128 + signals[signal]));

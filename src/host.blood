@@ -124,6 +124,7 @@ pub linear struct Host {
     priv runtime: str
     priv worn: bool
     priv live: Vec<std.sys.IoChild>
+    priv pid: u32
     priv inbox: std.bytes.Bytes
     priv setup: str
     priv options: str
@@ -143,6 +144,7 @@ pub fn Host.new(runtime: str, setup: str, options: str, number: u64) -> Host {
         runtime: runtime.clone()
         worn: false
         live: Vec.new_linear()
+        pid: 0
         inbox: std.bytes.Bytes.new()
         setup: setup.clone()
         options: options.clone()
@@ -213,9 +215,10 @@ fn examine(mut h: Host) needs { std.sys.Fs } {
     h.is_full = h.why.ends_with(FULL)
 }
 
-fn stop(mut h: Host) needs { std.sys.Process, std.sys.Fs } {
+fn stop(mut h: Host) needs { std.sys.Process, std.sys.Fs, bloodwork.keeper.Keeper } {
     while !h.live.is_empty_linear() {
         try { std.sys.IoChild.abort(h.live.pop_linear()?) } catch { NotFound { .. } => {} }
+        bloodwork.keeper.Keeper.ended(h.pid)
         try { std.sys.Fs.remove(last_words(h))? } catch { std.sys.IoError { .. } => {} }
     }
     h.inbox.clear()
@@ -223,7 +226,7 @@ fn stop(mut h: Host) needs { std.sys.Process, std.sys.Fs } {
 }
 
 /// Sends one command. None means the process hung or died; it is stopped, and the next call starts another.
-pub fn ask(mut h: Host, command: Command, timeout_ns: u64) -> Option<Reply> needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+pub fn ask(mut h: Host, command: Command, timeout_ns: u64) -> Option<Reply> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, bloodwork.keeper.Keeper } {
     if h.worn && command.op == "load" { restart(mut h) }
     h.why = ""
     h.at = .None
@@ -231,6 +234,8 @@ pub fn ask(mut h: Host, command: Command, timeout_ns: u64) -> Option<Reply> need
     if h.live.is_empty_linear() {
         let started = try {
             h.live.push_linear(start(h)?)
+            h.pid = h.live[0].pid()
+            bloodwork.keeper.Keeper.started(h.pid)
             true
         } catch {
             std.sys.IoError { .. } => false,
@@ -271,14 +276,14 @@ pub fn ask(mut h: Host, command: Command, timeout_ns: u64) -> Option<Reply> need
 }
 
 /// Ends the process after it closed what the tests left open. The next command starts another.
-pub fn restart(mut h: Host) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+pub fn restart(mut h: Host) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, bloodwork.keeper.Keeper } {
     if !h.live.is_empty_linear() {
         let _closed = ask(mut h, Command { op: "close" }, 30_000_000_000)
     }
     stop(mut h)
 }
 
-pub fn finish(move h: Host) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+pub fn finish(move h: Host) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, bloodwork.keeper.Keeper } {
     restart(mut h)
     let Host { live, .. } = move h
     Vec.drain_with(move live) { move child => std.sys.IoChild.abort(move child) }

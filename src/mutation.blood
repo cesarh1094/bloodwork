@@ -111,8 +111,7 @@ fn reached_sources(w: bloodwork.workshop.Workshop, reached: Vec<str>, tests: Set
 }
 
 /// Writes the planted files as JavaScript. They are named by number, because a path may start with `..` and leave the folder.
-fn lay_out(w: bloodwork.workshop.Workshop, garden: bloodwork.plant.Garden, files: Vec<str>, started: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, bloodwork.Problem } {
-    let folder = "${w.root}/planted-$started"
+fn lay_out(w: bloodwork.workshop.Workshop, garden: bloodwork.plant.Garden, files: Vec<str>, folder: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, bloodwork.Problem } {
     for i in 0..files.len() {
         let file = files[i]
         let source = garden.sources.get(file) ?? ""
@@ -122,7 +121,6 @@ fn lay_out(w: bloodwork.workshop.Workshop, garden: bloodwork.plant.Garden, files
         }
         bloodwork.translate.save("$folder/$i.js", js)?
     }
-    folder
 }
 
 /// Tells someone who waits how far the run is.
@@ -147,6 +145,11 @@ fn watch(state: std.sync.Mutex<bloodwork.plan.State>, live: bool) needs { std.sy
 pub fn all(o: bloodwork.Options) -> bloodwork.MutationReport needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, bloodwork.Problem } {
     let started = std.sys.Clock.now()
     let w = bloodwork.workshop.open(o.settings)?
+    let planted = "${w.root}/planted-$started"
+    provide { bloodwork.keeper.Keeper.Shell(planted) } { every(o, move w, planted, started)? }
+}
+
+fn every(o: bloodwork.Options, move w: bloodwork.workshop.Workshop, planted: str, started: u64) -> bloodwork.MutationReport needs { bloodwork.keeper.Keeper, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, bloodwork.Problem } {
     let tests = bloodwork.imports.tests(w.settings.tests, [])?
     let reached = w.stock(tests, true)?
     let wanted = if o.only.is_empty() { o.settings.mutate.clone() } else { o.only.clone() }
@@ -155,8 +158,8 @@ pub fn all(o: bloodwork.Options) -> bloodwork.MutationReport needs { std.sys.Pro
     let targets = if wanted.is_empty() { reached_sources(w, reached, known_tests) } else { [t.clone() for t in bloodwork.targets.read(wanted)? if t.asked || !is_test(known_tests, t.file)] }
     let garden = bloodwork.plant.everywhere(targets)?
     let changed = [f.clone() for f in garden.sources.keys()]
-    let planted = lay_out(w, garden, changed, started)?
     defer { try { std.sys.Fs.remove_tree(planted)? } catch { std.sys.IoError { .. } => {} } }
+    lay_out(w, garden, changed, planted)?
     let setup = w.note(planted, changed, false, "", [])?
 
     // Every test file loads these too, so it may reach a planted file through them.

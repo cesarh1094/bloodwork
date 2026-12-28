@@ -136,6 +136,11 @@ jobs:
           bloodwork mutate ../../../../../../price.ts | grep "2 of 2 bugs"
           [ -z "$(git status --porcelain ../../../../../..)" ]
           grep -r made-up-password node_modules && exit 1 || true
+      - name: Tests reach no other computer, and neither do the threads and programs they start
+        working-directory: self/network
+        run: bloodwork | grep "^5 passed, 0 failed"
+      - name: A run that is stopped leaves no process and no copied files
+        run: node checks/stops-clean.cjs
       - name: What it keeps between runs never hides a change
         run: checks/same-after-changes.sh
       - name: A remembered answer is the one it would find now
@@ -173,6 +178,8 @@ jobs:
           npm install --global bun@1.3.14 deno@2.9.9
       - run: checks/same-in-runtime.sh bun
       - run: checks/same-in-runtime.sh deno
+      - run: node checks/stops-clean.cjs bun
+      - run: node checks/stops-clean.cjs deno
 
   compare:
     name: same as Jest, Vitest, Stryker and TypeScript

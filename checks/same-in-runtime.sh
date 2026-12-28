@@ -17,6 +17,7 @@ ends self '^49 passed, 0 failed'
 ends self/vitest '^89 passed, 0 failed'
 ends self/jest '^2 passed, 0 failed'
 ends self/hungry '^1 passed, 0 failed'
+ends self/network '^5 passed, 0 failed'
 ends self/crash 'was stopped by signal 6'
 ends self/jest '2 of 2 bugs' mutate
 ends self/mutate '5 of 7 bugs. 1 missed, 1 not covered' mutate

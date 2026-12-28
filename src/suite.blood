@@ -112,7 +112,9 @@ fn choose(folders: Vec<str>, only: Vec<str>) -> (Vec<str>, Vec<bloodwork.pick.Sp
 fn sum(numbers: Vec<u64>) -> u64 { numbers.fold(0, { (a: u64, b: u64) -> u64 => a + b }) }
 
 /// Runs every chosen test file once.
-pub fn all(o: bloodwork.Options) -> bloodwork.TestReport needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, bloodwork.Problem } {
+pub fn all(o: bloodwork.Options) -> bloodwork.TestReport needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, bloodwork.Problem } { provide { bloodwork.keeper.Keeper.Shell("") } { every(o)? } }
+
+fn every(o: bloodwork.Options) -> bloodwork.TestReport needs { bloodwork.keeper.Keeper, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, bloodwork.Problem } {
     let started = std.sys.Clock.now()
     let w = bloodwork.workshop.open(o.settings)?
     if o.progress && !w.unused.is_empty() { std.sys.Stdio.eprintln(bloodwork.show.plain(w.unused)) }

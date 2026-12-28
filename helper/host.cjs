@@ -1,6 +1,7 @@
 require('./interop.cjs');
 const { Console } = require('node:console');
 const fs = require('node:fs');
+const net = require('node:net');
 const { join } = require('node:path');
 const { createInterface } = require('node:readline');
 const { Writable } = require('node:stream');
@@ -8,7 +9,6 @@ const { added, expect } = require('./expect.cjs');
 const watch = require('./globals.cjs');
 const createLoader = require('./load.cjs');
 const createModules = require('./modules.cjs');
-const guardNetwork = require('./network.cjs');
 const createBugs = require('./bugs.cjs');
 const createProperties = require('./properties.cjs');
 const suites = require('./suite.cjs');
@@ -38,7 +38,18 @@ const realSetTimeout = setTimeout;
 const { writeSync } = fs;
 const { parse, stringify } = JSON;
 
-guardNetwork(settings.network);
+process.env.BLOODWORK_NETWORK = stringify(settings.network);
+const reachPrograms = require('./network.cjs');
+
+/** Port 0 on every address can hand out a port that another program already uses on 127.0.0.1. */
+const { listen } = net.Server.prototype;
+net.Server.prototype.listen = function onThisMachine(port, ...rest) {
+  return listen.call(
+    this,
+    port === 0 && typeof rest[0] !== 'string' ? net._createServerHandle('127.0.0.1', 0, 4) : port,
+    ...rest
+  );
+};
 
 const silent = new Writable({ write: (_chunk, _encoding, done) => done() });
 globalThis.console = new Console(silent, silent);
@@ -106,6 +117,7 @@ if (ofVitest) {
 for (const [key, value] of Object.entries(options.env ?? {})) {
   process.env[key] = String(value);
 }
+Object.assign(process.env, reachPrograms(process.env));
 const environment = { ...process.env };
 const realEnv = process.env;
 const traced = remember ? trace(root) : undefined;
